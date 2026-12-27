@@ -116,6 +116,7 @@ export const CATEGORIES = [
   { id: 'tiles', name: 'Tiles' },
   { id: 'slopes', name: 'Slopes' },
   { id: 'moving', name: 'Moving' },
+  { id: 'technic', name: 'Technic' },
 ];
 
 function def(type, cat, name, w, d, h, elements, extra = {}) {
@@ -248,13 +249,298 @@ function gear(type, name, r) {
     inertia: [mass * R * R / 4, mass * R * R / 2, mass * R * R / 4],
     shapes: [{ k: 'cylY', c: [r, PLATE / 2, r], r: R, hh: PLATE / 2 }],
     friction: 0.3,
-    gear: { r, teeth: 16 * r, c: [r, r] },
+    gear: { kind: 'spur', axis: [0, 1, 0], c: [r, PLATE / 2, r], r, teeth: 16 * r },
     geo: { k: 'gear', r },
   }], { gear: r });
 }
 gear('g16', 'Gear, 16 teeth', 1);
 gear('g32', 'Gear, 32 teeth', 2);
 gear('g48', 'Gear, 48 teeth', 3);
+
+// ------------------------------------------------------------- technic parts
+// Horizontal axes sit at half-integer stud coords (i + 0.5) and half-integer
+// plate heights (y + 1.5 for 3-plate, y + 2.5 for 5-plate, y + 4.5 for 9-plate).
+const hole = (x, y, z, axis, kind = 'pin') => ({ pos: [x, y, z], axis, kind });
+const rodCell = (x, y, z, axis, kind = 'axle') => ({ pos: [x, y, z], axis, kind });
+const cylInertia = (m, r, len, axis = 'x') => {
+  const Ia = 0.5 * m * r * r, It = m * (3 * r * r + len * len) / 12;
+  return axis === 'x' ? [Ia, It, It] : axis === 'y' ? [It, Ia, It] : [It, It, Ia];
+};
+const discSpaceX = (x0, x1, cy, cz, r) => ({
+  k: 'discX', c: [(x0 + x1) / 2, cy * PLATE, cz], hx: (x1 - x0) / 2, r,
+  a: [x0, cy - r / PLATE, cz - r], b: [x1, cy + r / PLATE, cz + r],
+});
+const rodSpace = (axis, kind, cells) => {
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  const rx = axis === 'x' ? 0.5 : 0.28, ry = axis === 'y' ? 0.5 : 0.28 / PLATE, rz = axis === 'z' ? 0.5 : 0.28;
+  for (const [x, y, z] of cells) {
+    x0 = Math.min(x0, x - rx); x1 = Math.max(x1, x + rx);
+    y0 = Math.min(y0, y - ry); y1 = Math.max(y1, y + ry);
+    z0 = Math.min(z0, z - rz); z1 = Math.max(z1, z + rz);
+  }
+  return { k: 'rod', axis, kind, cells: cells.map(c => [...c]), a: [x0, y0, z0], b: [x1, y1, z1] };
+};
+const xHoles = (len, y = 1.5, z = 0.5, axis = 'z', kind = 'pin') => Array.from({ length: len }, (_, i) => hole(i + 0.5, y, z, axis, kind));
+
+// Technic bricks with studs, sockets, and Z-axis pinholes
+for (const len of [3, 5]) {
+  const b = block(len, 1, 3);
+  b.holes = xHoles(len, 1.5, 0.5, 'z', 'pin');
+  b.geo = { k: 'tbrick', len };
+  b.mass *= 0.94;
+  def(`tb1x${len}`, 'technic', `Technic brick 1×${len}`, len, 1, 3, [b]);
+}
+
+// Studless liftarms with Z-axis pinholes
+for (const len of [3, 5, 7]) {
+  const H = 3 * PLATE, m = shellMass(len, 1, 3, 0) * 0.78;
+  def(`tl1x${len}`, 'technic', `Liftarm 1×${len}`, len, 1, 3, [{
+    space: [{ k: 'box', a: [0, 0, 0], b: [len, 3, 1] }],
+    studs: [], sockets: [],
+    holes: xHoles(len, 1.5, 0.5, 'z', 'pin'),
+    mass: m,
+    com: [len / 2, H / 2, 0.5],
+    inertia: boxInertia(m, len, H, 1),
+    shapes: [{ k: 'box', c: [len / 2, H / 2, 0.5], h: [len / 2, H / 2, 0.5] }],
+    friction: 0.45,
+    geo: { k: 'liftarm', len },
+  }]);
+}
+
+// Open Technic frames (perimeter bars with Z-axis holes front/back & X-axis holes left/right)
+function tframe(type, name, w, d) {
+  const H = 3 * PLATE, m = shellMass(w, d, 3, 0) * 0.45;
+  const holes = [];
+  for (let i = 0; i < w; i++) { holes.push(hole(i + 0.5, 1.5, 0.5, 'z', 'pin')); holes.push(hole(i + 0.5, 1.5, d - 0.5, 'z', 'pin')); }
+  for (let k = 1; k < d - 1; k++) { holes.push(hole(0.5, 1.5, k + 0.5, 'x', 'pin')); holes.push(hole(w - 0.5, 1.5, k + 0.5, 'x', 'pin')); }
+  const space = [
+    { k: 'box', a: [0, 0, 0], b: [w, 3, 1] },
+    { k: 'box', a: [0, 0, d - 1], b: [w, 3, d] },
+    { k: 'box', a: [0, 0, 1], b: [1, 3, d - 1] },
+    { k: 'box', a: [w - 1, 0, 1], b: [w, 3, d - 1] },
+  ];
+  const shapes = space.map(s => ({
+    k: 'box',
+    c: [(s.a[0] + s.b[0]) / 2, H / 2, (s.a[2] + s.b[2]) / 2],
+    h: [(s.b[0] - s.a[0]) / 2, H / 2, (s.b[2] - s.a[2]) / 2],
+  }));
+  const sockets = [[0.5, 0, 0.5], [w - 0.5, 0, 0.5], [0.5, 0, d - 0.5], [w - 0.5, 0, d - 0.5]];
+  def(type, 'technic', name, w, d, 3, [{
+    space, studs: [], sockets, holes, mass: m,
+    com: [w / 2, H / 2, d / 2],
+    inertia: boxInertia(m, w, H, d),
+    shapes, friction: 0.45,
+    geo: { k: 'tframe', w, d },
+  }]);
+}
+tframe('tf3x5', 'Technic frame 3×5', 5, 3);
+tframe('tf5x7', 'Technic frame 5×7', 7, 5);
+
+// Axles (X-axis rod, centered at y=1.5 plates, z=0.5)
+for (const len of [3, 5, 7]) {
+  const m = 0.22 * len, cells = Array.from({ length: len }, (_, i) => [i + 0.5, 1.5, 0.5]);
+  def(`ax${len}`, 'technic', `Axle ${len}`, len, 1, 3, [{
+    space: [rodSpace('x', 'axle', cells)],
+    studs: [], sockets: [],
+    rods: cells.map(([x, y, z]) => rodCell(x, y, z, 'x', 'axle')),
+    mass: m,
+    com: [len / 2, 1.5 * PLATE, 0.5],
+    inertia: cylInertia(m, 0.22, len, 'x'),
+    shapes: [{ k: 'cylX', c: [len / 2, 1.5 * PLATE, 0.5], r: 0.21, hh: len / 2 - 0.04 }],
+    friction: 0.35,
+    geo: { k: 'axle', len },
+  }]);
+}
+
+// Technic friction pin (Z-axis, joins 2 holes)
+{
+  const m = 0.28, cells = [[0.5, 1.5, 0.5], [0.5, 1.5, 1.5]];
+  def('pin', 'technic', 'Technic pin', 1, 2, 3, [{
+    space: [rodSpace('z', 'pin', cells)],
+    studs: [], sockets: [],
+    rods: cells.map(([x, y, z]) => rodCell(x, y, z, 'z', 'pin')),
+    mass: m,
+    com: [0.5, 1.5 * PLATE, 1.0],
+    inertia: cylInertia(m, 0.22, 1.9, 'z'),
+    shapes: [{ k: 'cylZ', c: [0.5, 1.5 * PLATE, 1.0], r: 0.22, hh: 0.92 }],
+    friction: 0.4,
+    geo: { k: 'tpin' },
+  }]);
+}
+
+// Axle bush
+{
+  const m = 0.32, cy = 1.5 * PLATE;
+  def('bush', 'technic', 'Axle bush', 1, 1, 3, [{
+    space: [discSpaceX(0.12, 0.88, 1.5, 0.5, 0.4)],
+    studs: [], sockets: [],
+    holes: [hole(0.5, 1.5, 0.5, 'x', 'axle')],
+    mass: m, com: [0.5, cy, 0.5],
+    inertia: cylInertia(m, 0.38, 0.72, 'x'),
+    shapes: [{ k: 'cylX', c: [0.5, cy, 0.5], r: 0.38, hh: 0.34 }],
+    friction: 0.35,
+    geo: { k: 'bush' },
+  }]);
+}
+
+// Horizontal-axis Technic spur gears (odd d & h so center sits on half-integer parity)
+function tgear(type, name, teeth, r, d, h) {
+  const cyP = h / 2, cz = d / 2, cy = cyP * PLATE, R = r - 0.07;
+  const m = Math.max(0.45, 0.85 * r * r);
+  def(type, 'technic', name, 1, d, h, [{
+    space: [discSpaceX(0.08, 0.92, cyP, cz, R)],
+    studs: [], sockets: [],
+    holes: [hole(0.5, cyP, cz, 'x', 'axle')],
+    mass: m, com: [0.5, cy, cz],
+    inertia: cylInertia(m, R, 0.76, 'x'),
+    shapes: [{ k: 'cylX', c: [0.5, cy, cz], r: R, hh: 0.38 }],
+    friction: 0.3,
+    gear: { kind: 'spur', axis: [1, 0, 0], c: [0.5, cy, cz], r, teeth },
+    geo: { k: 'tgear', teeth, r, cy, cz },
+  }], { gear: r });
+}
+tgear('tg8', 'Spur gear 8T', 8, 0.5, 1, 3);
+tgear('tg16', 'Spur gear 16T', 16, 1.0, 3, 5);
+tgear('tg24', 'Spur gear 24T', 24, 1.5, 3, 9);
+
+// Bevel gears (conical face pointing along +X)
+function bevelGear(type, name, teeth, r, d, h, faceOff = 0.5) {
+  const cyP = h / 2, cz = d / 2, cy = cyP * PLATE, R = r - 0.06;
+  const m = Math.max(0.55, 0.95 * r * r);
+  def(type, 'technic', name, 1, d, h, [{
+    space: [discSpaceX(0.1, 0.9, cyP, cz, Math.min(R, r - 0.04))],
+    studs: [], sockets: [],
+    holes: [hole(0.5, cyP, cz, 'x', 'axle')],
+    mass: m, com: [0.5, cy, cz],
+    inertia: cylInertia(m, R, 0.68, 'x'),
+    shapes: [{ k: 'cylX', c: [0.5, cy, cz], r: R, hh: 0.34 }],
+    friction: 0.3,
+    gear: { kind: 'bevel', axis: [1, 0, 0], c: [0.5, cy, cz], r, teeth, faceOff },
+    geo: { k: 'bevel', teeth, r, cy, cz },
+  }], { gear: r });
+}
+bevelGear('bv12', 'Bevel gear 12T', 12, 0.5, 1, 3, 0.5);
+bevelGear('bv36', 'Bevel gear 36T', 36, 1.5, 3, 9, 0.5);
+
+// Worm gear (2 studs long along X, single-start self-locking thread)
+{
+  const cyP = 1.5, cy = cyP * PLATE, m = 0.9;
+  def('worm', 'technic', 'Worm gear', 2, 1, 3, [{
+    space: [discSpaceX(0.08, 1.92, cyP, 0.5, 0.44)],
+    studs: [], sockets: [],
+    holes: [hole(0.5, cyP, 0.5, 'x', 'axle'), hole(1.5, cyP, 0.5, 'x', 'axle')],
+    mass: m, com: [1.0, cy, 0.5],
+    inertia: cylInertia(m, 0.44, 1.84, 'x'),
+    shapes: [{ k: 'cylX', c: [1.0, cy, 0.5], r: 0.44, hh: 0.9 }],
+    friction: 0.3,
+    gear: { kind: 'worm', axis: [1, 0, 0], c: [1.0, cy, 0.5], r: 0.5, teeth: 1, len: 0.85 },
+    geo: { k: 'worm', cy },
+  }], { gear: 0.5 });
+}
+
+// Technic horizontal motor: 2x1x3 housing + spinning X-axis hub stub
+{
+  const base = block(2, 1, 3);
+  base.holes = [hole(0.5, 1.5, 0.5, 'z', 'pin'), hole(1.5, 1.5, 0.5, 'z', 'pin')];
+  base.mass += 5.5;
+  base.geo = { k: 'tmotor_base' };
+  const cy = 1.5 * PLATE, m = 0.55;
+  const shaft = {
+    space: [rodSpace('x', 'hub', [[2.5, 1.5, 0.5]])],
+    studs: [], sockets: [],
+    rods: [rodCell(2.5, 1.5, 0.5, 'x', 'hub')],
+    mass: m, com: [2.5, cy, 0.5],
+    inertia: cylInertia(m, 0.24, 0.95, 'x'),
+    shapes: [{ k: 'cylX', c: [2.5, cy, 0.5], r: 0.21, hh: 0.44 }],
+    friction: 0.35,
+    geo: { k: 'tmotor_shaft', cy },
+  };
+  def('tm', 'technic', 'Technic motor', 3, 1, 3, [base, shaft], {
+    motor: true, rpm: 120,
+    joints: [{ a: 0, b: 1, p: [2.0, cy, 0.5], axis: [1, 0, 0], friction: 0.002, motor: true, torque: 10, technic: true }],
+  });
+}
+
+// Technic wheel (odd d=5, h=9 so axle bore lands at (0.5, 4.5, 2.5))
+{
+  const r = 1.78, cyP = 4.5, cz = 2.5, cy = cyP * PLATE, m = 5.4;
+  def('tw', 'technic', 'Technic wheel', 1, 5, 9, [{
+    space: [discSpaceX(0.05, 0.95, cyP, cz, r)],
+    studs: [], sockets: [],
+    holes: [hole(0.5, cyP, cz, 'x', 'axle')],
+    mass: m, com: [0.5, cy, cz],
+    inertia: cylInertia(m, r, 0.86, 'x'),
+    shapes: [{ k: 'cylX', c: [0.5, cy, cz], r, hh: 0.43 }],
+    friction: 1.15,
+    geo: { k: 'twheel', r, cy, cz },
+  }]);
+}
+
+// Open & Torsen differentials (4 rigid elements: 0 cradle, 1 carrier+ring gear, 2 left stub, 3 right stub)
+function differential(type, name, kind, carrierLen, bias, preload) {
+  const w = carrierLen + 4, d = 3, h = 9;
+  const cyP = 4.5, cy = cyP * PLATE, cz = 1.5;
+  const rx = w - 2; // right stanchion starts here (left stanchion is 1..2)
+  const cradleM = 4.8 + carrierLen * 0.4;
+  const cradle = {
+    space: [
+      { k: 'box', a: [1, 0, 1], b: [2, 6, 2] },
+      { k: 'box', a: [rx, 0, 1], b: [rx + 1, 6, 2] },
+    ],
+    studs: [],
+    sockets: [[1.5, 0, 1.5], [rx + 0.5, 0, 1.5]],
+    holes: [
+      hole(1.5, 1.5, 1.5, 'z', 'pin'), hole(1.5, 4.5, 1.5, 'z', 'pin'),
+      hole(rx + 0.5, 1.5, 1.5, 'z', 'pin'), hole(rx + 0.5, 4.5, 1.5, 'z', 'pin'),
+    ],
+    mass: cradleM,
+    com: [w / 2, 1.0, cz],
+    inertia: boxInertia(cradleM, w - 2, 2.4, 1.2),
+    shapes: [
+      { k: 'box', c: [1.5, 1.2, cz], h: [0.5, 1.2, 0.5] },
+      { k: 'box', c: [rx + 0.5, 1.2, cz], h: [0.5, 1.2, 0.5] },
+    ],
+    friction: 0.45,
+    geo: { k: 'diff_cradle', w, rx, cy, cz },
+  };
+  const carrierM = 2.6 + carrierLen * 0.65;
+  const carrier = {
+    space: [
+      { k: 'box', a: [2, 3, 1], b: [rx, 6, 2] },
+      discSpaceX(2.08, 2.92, cyP, cz, 1.43),
+    ],
+    studs: [], sockets: [],
+    mass: carrierM,
+    com: [w / 2, cy, cz],
+    inertia: cylInertia(carrierM, 1.25, carrierLen, 'x'),
+    shapes: [{ k: 'cylX', c: [2.5, cy, cz], r: 1.43, hh: 0.4 }],
+    friction: 0.3,
+    gear: { kind: 'spur', axis: [1, 0, 0], c: [2.5, cy, cz], r: 1.5, teeth: 24 },
+    geo: { k: kind === 'torsen' ? 'diff_torsen_carrier' : 'diff_open_carrier', carrierLen, x0: 2, cy, cz },
+  };
+  const outM = 0.85;
+  const makeOut = (x, side) => ({
+    space: [rodSpace('x', 'hub', [[x + 0.5, cyP, cz]])],
+    studs: [], sockets: [],
+    rods: [rodCell(x + 0.5, cyP, cz, 'x', 'hub')],
+    mass: outM, com: [x + 0.5, cy, cz],
+    inertia: cylInertia(outM, 0.36, 0.9, 'x'),
+    shapes: [{ k: 'cylX', c: [x + 0.5, cy, cz], r: 0.21, hh: 0.44 }],
+    friction: 0.35,
+    geo: { k: 'diff_output', x, side, cy, cz, kind },
+  });
+  def(type, 'technic', name, w, d, h, [cradle, carrier, makeOut(0, -1), makeOut(w - 1, 1)], {
+    gear: 1.5,
+    joints: [
+      { a: 0, b: 1, p: [w / 2, cy, cz], axis: [1, 0, 0], friction: 0.0004, technic: true },
+      { a: 1, b: 2, p: [1.5, cy, cz], axis: [1, 0, 0], friction: 0.0004, technic: true },
+      { a: 1, b: 3, p: [w - 1.5, cy, cz], axis: [1, 0, 0], friction: 0.0004, technic: true },
+    ],
+    diff: { kind, carrier: 1, left: 2, right: 3, axis: [1, 0, 0], p: [w / 2, cy, cz], bias, preload },
+  });
+}
+differential('diff_open', 'Open differential', 'open', 3, 0, 0.0005);
+differential('diff_torsen', 'Torsen differential', 'torsen', 5, 0.75, 0.008);
 
 // ----------------------------------------------------------------- rotation
 // Quarter turn r about +Y, then shifted so the lowest corner is back at 0,0.
@@ -269,6 +555,8 @@ export function turn(x, z, W, D, r) {
 export const turnDir = (x, z, r) => [[x, z], [z, -x], [-x, -z], [-z, x]][r & 3];
 export const footprint = (t, r) => (r & 1 ? [T[t].d, T[t].w] : [T[t].w, T[t].d]);
 
+const flipAxis = (ax, r) => (r & 1 ? (ax === 'x' ? 'z' : ax === 'z' ? 'x' : 'y') : ax);
+const axisVec = ax => (ax === 'x' ? [1, 0, 0] : ax === 'z' ? [0, 0, 1] : [0, 1, 0]);
 const cache = new Map();
 // Part geometry data for one type at one rotation, relative to the part corner.
 export function oriented(type, r) {
@@ -277,6 +565,7 @@ export function oriented(type, r) {
   if (o) return o;
   const P = T[type], W = P.w, D = P.d;
   const pt = ([x, y, z]) => { const [a, b] = turn(x, z, W, D, r); return [a, y, b]; };
+  const dir = ([x, y, z]) => { const [a, b] = turnDir(x, z, r); return [a, y, b]; };
   const box = (a, b) => {
     const p = pt(a), q = pt(b);
     return { a: [Math.min(p[0], q[0]), a[1], Math.min(p[2], q[2])], b: [Math.max(p[0], q[0]), b[1], Math.max(p[2], q[2])] };
@@ -285,57 +574,125 @@ export function oriented(type, r) {
     src: e,
     space: e.space.map(s => {
       if (s.k === 'box') return { k: 'box', ...box(s.a, s.b) };
-      const [cx, cz] = turn(s.c[0], s.c[1], W, D, r);
-      return { k: 'disc', cx, cz, r: s.r, a: [cx - s.r, s.y0, cz - s.r], b: [cx + s.r, s.y1, cz + s.r] };
+      if (s.k === 'disc') {
+        const [cx, cz] = turn(s.c[0], s.c[1], W, D, r);
+        return { k: 'disc', cx, cz, r: s.r, a: [cx - s.r, s.y0, cz - s.r], b: [cx + s.r, s.y1, cz + s.r] };
+      }
+      if (s.k === 'discX' || s.k === 'discZ') {
+        const c = pt(s.c), nk = r & 1 ? (s.k === 'discX' ? 'discZ' : 'discX') : s.k;
+        return { k: nk, c, hx: s.hx, r: s.r, ...box(s.a, s.b) };
+      }
+      const cells = s.cells.map(pt), b = box(s.a, s.b);
+      return { k: 'rod', axis: flipAxis(s.axis, r), kind: s.kind, cells, ...b };
     }),
     studs: e.studs.map(pt),
     sockets: e.sockets.map(pt),
+    holes: e.holes ? e.holes.map(h => ({ pos: pt(h.pos), axis: flipAxis(h.axis, r), kind: h.kind })) : [],
+    rods: e.rods ? e.rods.map(rd => ({ pos: pt(rd.pos), axis: flipAxis(rd.axis, r), kind: rd.kind })) : [],
     lid: e.lid ? box(e.lid.a, e.lid.b) : null,
     com: pt(e.com),
     inertia: r & 1 ? [e.inertia[2], e.inertia[1], e.inertia[0]] : e.inertia,
     mass: e.mass, friction: e.friction,
-    gear: e.gear ? { r: e.gear.r, c: turn(e.gear.c[0], e.gear.c[1], W, D, r) } : null,
+    gear: e.gear ? {
+      kind: e.gear.kind || 'spur',
+      axis: dir(e.gear.axis || [0, 1, 0]),
+      c: pt(e.gear.c.length === 3 ? e.gear.c : [e.gear.c[0], PLATE / 2, e.gear.c[1]]),
+      r: e.gear.r,
+      teeth: e.gear.teeth,
+      faceOff: e.gear.faceOff || 0,
+      len: e.gear.len || 0,
+    } : null,
     shapes: e.shapes.map(s => {
       if (s.k === 'box') return { k: 'box', c: pt(s.c), h: r & 1 ? [s.h[2], s.h[1], s.h[0]] : s.h };
       if (s.k === 'hull') return { k: 'hull', pts: s.pts.map(pt) };
       if (s.k === 'cylY') return { k: 'cylY', c: pt(s.c), r: s.r, hh: s.hh };
-      return { k: r & 1 ? 'cylZ' : 'cylX', c: pt(s.c), r: s.r, hh: s.hh };
+      return { k: r & 1 ? (s.k === 'cylX' ? 'cylZ' : 'cylX') : s.k, c: pt(s.c), r: s.r, hh: s.hh };
     }),
   }));
   const [w, d] = footprint(type, r);
-  let joint = null;
-  if (P.joint) {
-    const [ax, az] = turnDir(P.joint.axis[0], P.joint.axis[2], r);
-    joint = { ...P.joint, p: pt(P.joint.p), axis: [ax, P.joint.axis[1], az] };
-  }
-  o = { w, d, h: P.h, elements, joint, socketPlane: P.socketPlane, studPlane: P.studPlane };
+  const rawJoints = P.joints || (P.joint ? [{ a: 0, b: 1, ...P.joint }] : []);
+  const joints = rawJoints.map(j => ({ ...j, p: pt(j.p), axis: dir(j.axis) }));
+  const joint = joints.length ? joints[0] : null;
+  const diff = P.diff ? { ...P.diff, p: pt(P.diff.p), axis: dir(P.diff.axis) } : null;
+  o = { w, d, h: P.h, elements, joint, joints, diff, socketPlane: P.socketPlane, studPlane: P.studPlane };
   cache.set(key, o);
   return o;
 }
 
 // ------------------------------------------------------------ fit and joins
 const EPS = 1e-4;
+function isDisc(s) { return s.k === 'disc' || s.k === 'discX' || s.k === 'discZ'; }
+function discBoxOverlap(d, ox, oy, oz, b, px, py, pz) {
+  const bx0 = b.a[0] + px, bx1 = b.b[0] + px, by0 = (b.a[1] + py) * PLATE, by1 = (b.b[1] + py) * PLATE, bz0 = b.a[2] + pz, bz1 = b.b[2] + pz;
+  if (d.k === 'disc') {
+    const cx = d.cx + ox, cz = d.cz + oz;
+    const dx = cx - Math.min(Math.max(cx, bx0), bx1), dz = cz - Math.min(Math.max(cz, bz0), bz1);
+    return dx * dx + dz * dz < (d.r - 0.02) ** 2;
+  }
+  const cx = d.c[0] + ox, cy = d.c[1] + oy * PLATE, cz = d.c[2] + oz;
+  if (d.k === 'discX') {
+    if (cx - d.hx >= bx1 - EPS || bx0 >= cx + d.hx - EPS) return false;
+    const dy = cy - Math.min(Math.max(cy, by0), by1), dz = cz - Math.min(Math.max(cz, bz0), bz1);
+    return dy * dy + dz * dz < (d.r - 0.02) ** 2;
+  }
+  if (cz - d.hx >= bz1 - EPS || bz0 >= cz + d.hx - EPS) return false;
+  const dx = cx - Math.min(Math.max(cx, bx0), bx1), dy = cy - Math.min(Math.max(cy, by0), by1);
+  return dx * dx + dy * dy < (d.r - 0.02) ** 2;
+}
+function discDiscOverlap(s, ox, oy, oz, t, px, py, pz) {
+  if (s.k === t.k) {
+    if (s.k === 'disc') return Math.hypot(s.cx + ox - t.cx - px, s.cz + oz - t.cz - pz) < s.r + t.r - EPS;
+    const dx = s.c[0] + ox - (t.c[0] + px), dy = s.c[1] + oy * PLATE - (t.c[1] + py * PLATE), dz = s.c[2] + oz - (t.c[2] + pz);
+    if (s.k === 'discX') return Math.abs(dx) < s.hx + t.hx - EPS && Math.hypot(dy, dz) < s.r + t.r - EPS;
+    return Math.abs(dz) < s.hx + t.hx - EPS && Math.hypot(dx, dy) < s.r + t.r - EPS;
+  }
+  return discBoxOverlap(s, ox, oy, oz, t, px, py, pz) && discBoxOverlap(t, px, py, pz, s, ox, oy, oz);
+}
 export function spaceOverlap(s, ox, oy, oz, t, px, py, pz) {
-  if (s.a[1] + oy >= t.b[1] + py || t.a[1] + py >= s.b[1] + oy) return false;
+  if (s.a[1] + oy >= t.b[1] + py - EPS || t.a[1] + py >= s.b[1] + oy - EPS) return false;
   const ax0 = s.a[0] + ox, ax1 = s.b[0] + ox, az0 = s.a[2] + oz, az1 = s.b[2] + oz;
   const bx0 = t.a[0] + px, bx1 = t.b[0] + px, bz0 = t.a[2] + pz, bz1 = t.b[2] + pz;
   if (ax0 >= bx1 - EPS || bx0 >= ax1 - EPS || az0 >= bz1 - EPS || bz0 >= az1 - EPS) return false;
-  if (s.k === 'disc' && t.k === 'disc')
-    return Math.hypot(s.cx + ox - t.cx - px, s.cz + oz - t.cz - pz) < s.r + t.r - EPS;
-  if (s.k === 'disc' || t.k === 'disc') {
-    const c = s.k === 'disc' ? { x: s.cx + ox, z: s.cz + oz, r: s.r } : { x: t.cx + px, z: t.cz + pz, r: t.r };
-    const [x0, x1, z0, z1] = s.k === 'disc' ? [bx0, bx1, bz0, bz1] : [ax0, ax1, az0, az1];
-    const dx = c.x - Math.min(Math.max(c.x, x0), x1), dz = c.z - Math.min(Math.max(c.z, z0), z1);
-    return dx * dx + dz * dz < (c.r - 0.02) ** 2;
+  const sd = isDisc(s), td = isDisc(t);
+  if (sd && td) return discDiscOverlap(s, ox, oy, oz, t, px, py, pz);
+  if (sd) return discBoxOverlap(s, ox, oy, oz, t, px, py, pz);
+  if (td) return discBoxOverlap(t, px, py, pz, s, ox, oy, oz);
+  return true;
+}
+function rodHitsSolid(rod, ro, solid, so, holes) {
+  const map = new Map();
+  for (const h of holes) map.set(cellKey(h.pos[0] + so[0], h.pos[1] + so[1], h.pos[2] + so[2]) + '|' + h.axis, h);
+  const bx0 = solid.a[0] + so[0] - EPS, bx1 = solid.b[0] + so[0] + EPS;
+  const by0 = solid.a[1] + so[1] - EPS, by1 = solid.b[1] + so[1] + EPS;
+  const bz0 = solid.a[2] + so[2] - EPS, bz1 = solid.b[2] + so[2] + EPS;
+  for (const c of rod.cells) {
+    const x = c[0] + ro[0], y = c[1] + ro[1], z = c[2] + ro[2];
+    if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1 && z >= bz0 && z <= bz1) {
+      if (!map.has(cellKey(x, y, z) + '|' + rod.axis)) return true;
+    }
   }
+  return false;
+}
+function rodHitsRod(a, ao, b, bo) {
+  if (a.axis !== b.axis) return true;
+  const okKind = (a.kind === 'hub' && b.kind === 'axle') || (a.kind === 'axle' && b.kind === 'hub');
+  if (!okKind) return true;
+  const keys = new Set(a.cells.map(c => cellKey(c[0] + ao[0], c[1] + ao[1], c[2] + ao[2])));
+  for (const c of b.cells) if (keys.has(cellKey(c[0] + bo[0], c[1] + bo[1], c[2] + bo[2]))) return false;
   return true;
 }
 export function partsOverlap(a, b) {
   const A = oriented(a.t, a.r), B = oriented(b.t, b.r);
   if (a.y >= b.y + B.h || b.y >= a.y + A.h || a.x >= b.x + B.w || b.x >= a.x + A.w || a.z >= b.z + B.d || b.z >= a.z + A.d) return false;
+  const ao = [a.x, a.y, a.z], bo = [b.x, b.y, b.z];
   for (const e of A.elements) for (const s of e.space)
-    for (const f of B.elements) for (const t of f.space)
-      if (spaceOverlap(s, a.x, a.y, a.z, t, b.x, b.y, b.z)) return true;
+    for (const f of B.elements) for (const t of f.space) {
+      if (!spaceOverlap(s, a.x, a.y, a.z, t, b.x, b.y, b.z)) continue;
+      if (s.k === 'rod' && t.k === 'rod') { if (rodHitsRod(s, ao, t, bo)) return true; continue; }
+      if (s.k === 'rod') { if (rodHitsSolid(s, ao, t, bo, f.holes)) return true; continue; }
+      if (t.k === 'rod') { if (rodHitsSolid(t, bo, s, ao, e.holes)) return true; continue; }
+      return true;
+    }
   return false;
 }
 
@@ -345,14 +702,26 @@ export const cellKey = (x, y, z) => ((Math.round(x * 2) + 2048) * 4096 + Math.ro
 // Which parts hold on to which. Returns Map id -> Set of ids. Parts whose two
 // halves are joined by an axle count as connected to themselves only.
 export function neighbours(parts) {
-  const studs = new Map(), out = new Map(parts.map(p => [p.id, new Set()]));
-  for (const p of parts) for (const e of oriented(p.t, p.r).elements)
+  const studs = new Map(), holes = new Map(), rods = new Map();
+  const out = new Map(parts.map(p => [p.id, new Set()]));
+  const link = (a, b) => { if (a !== b) { out.get(a).add(b); out.get(b).add(a); } };
+  const push = (m, k, v) => { let a = m.get(k); if (!a) { a = []; m.set(k, a); } a.push(v); };
+  for (const p of parts) for (const e of oriented(p.t, p.r).elements) {
     for (const s of e.studs) studs.set(cellKey(s[0] + p.x, s[1] + p.y, s[2] + p.z), p.id);
-  for (const p of parts) for (const e of oriented(p.t, p.r).elements)
+    for (const h of e.holes) push(holes, cellKey(h.pos[0] + p.x, h.pos[1] + p.y, h.pos[2] + p.z) + '|' + h.axis, p.id);
+    for (const rd of e.rods) push(rods, cellKey(rd.pos[0] + p.x, rd.pos[1] + p.y, rd.pos[2] + p.z) + '|' + rd.axis, { id: p.id, kind: rd.kind });
+  }
+  for (const p of parts) for (const e of oriented(p.t, p.r).elements) {
     for (const s of e.sockets) {
       const q = studs.get(cellKey(s[0] + p.x, s[1] + p.y, s[2] + p.z));
-      if (q !== undefined && q !== p.id) { out.get(p.id).add(q); out.get(q).add(p.id); }
+      if (q !== undefined) link(p.id, q);
     }
+    for (const rd of e.rods) {
+      const k = cellKey(rd.pos[0] + p.x, rd.pos[1] + p.y, rd.pos[2] + p.z) + '|' + rd.axis;
+      for (const hid of holes.get(k) || []) link(p.id, hid);
+      if (rd.kind === 'hub') for (const o of rods.get(k) || []) if (o.kind === 'axle') link(p.id, o.id);
+    }
+  }
   return out;
 }
 
@@ -365,10 +734,10 @@ export function joinedTo(parts, ids) {
 export const connectedTo = (parts, id) => joinedTo(parts, [id]);
 
 // ----------------------------------------------------- build -> physics input
-// elements: rigid pieces in build coordinates; bonds: stud joints between two
-// elements (a below, b above, a = -1 for the baseplate); joints: axles.
+// elements: rigid pieces in build coordinates; bonds: stud/technic joints between
+// two elements (a below, b above, a = -1 for the baseplate); joints: axles.
 export function compile(parts, onBaseplate) {
-  const elements = [], bonds = [], joints = [], gears = [];
+  const elements = [], bonds = [], joints = [], gears = [], diffs = [];
   parts.forEach((p, pi) => {
     const o = oriented(p.t, p.r), base = elements.length, oy = p.y * PLATE;
     for (const e of o.elements) {
@@ -381,16 +750,34 @@ export function compile(parts, onBaseplate) {
           : { ...s, c: [s.c[0] + p.x, s.c[1] + oy, s.c[2] + p.z] }),
         studs: e.studs.map(s => [s[0] + p.x, s[1] + p.y, s[2] + p.z]),
         sockets: e.sockets.map(s => [s[0] + p.x, s[1] + p.y, s[2] + p.z]),
+        holes: e.holes.map(h => ({ pos: [h.pos[0] + p.x, h.pos[1] + p.y, h.pos[2] + p.z], axis: h.axis, kind: h.kind })),
+        rods: e.rods.map(rd => ({ pos: [rd.pos[0] + p.x, rd.pos[1] + p.y, rd.pos[2] + p.z], axis: rd.axis, kind: rd.kind })),
         lid: e.lid ? { x0: e.lid.a[0] + p.x, x1: e.lid.b[0] + p.x, z0: e.lid.a[2] + p.z, z1: e.lid.b[2] + p.z, y: e.lid.a[1] + p.y } : null,
       });
-      if (e.gear) gears.push({ el: elements.length - 1, r: e.gear.r, x: e.gear.c[0] + p.x, z: e.gear.c[1] + p.z, y: p.y });
+      if (e.gear) gears.push({
+        el: elements.length - 1,
+        kind: e.gear.kind,
+        axis: e.gear.axis,
+        c: [e.gear.c[0] + p.x, e.gear.c[1] + oy, e.gear.c[2] + p.z],
+        r: e.gear.r,
+        teeth: e.gear.teeth,
+        faceOff: e.gear.faceOff || 0,
+        len: e.gear.len || 0,
+        x: e.gear.c[0] + p.x, z: e.gear.c[2] + p.z, y: p.y,
+      });
     }
-    if (o.joint) joints.push({
-      part: pi, a: base, b: base + 1,
-      p: [o.joint.p[0] + p.x, o.joint.p[1] + oy, o.joint.p[2] + p.z],
-      axis: o.joint.axis, friction: o.joint.friction, limits: o.joint.limits || null,
-      motor: !!o.joint.motor, torque: o.joint.torque || 0,
-      rpm: o.joint.motor ? (p.p?.rpm ?? T[p.t].rpm) * (p.p?.dir ?? 1) : 0,
+    for (const j of o.joints) joints.push({
+      part: pi, a: base + (j.a ?? 0), b: base + (j.b ?? 1),
+      p: [j.p[0] + p.x, j.p[1] + oy, j.p[2] + p.z],
+      axis: j.axis, friction: j.friction, limits: j.limits || null,
+      motor: !!j.motor, torque: j.torque || 0, technic: !!j.technic,
+      rpm: j.motor ? (p.p?.rpm ?? T[p.t].rpm) * (p.p?.dir ?? 1) : 0,
+    });
+    if (o.diff) diffs.push({
+      part: pi, kind: o.diff.kind,
+      carrier: base + o.diff.carrier, left: base + o.diff.left, right: base + o.diff.right,
+      axis: o.diff.axis, p: [o.diff.p[0] + p.x, o.diff.p[1] + oy, o.diff.p[2] + p.z],
+      bias: o.diff.bias, preload: o.diff.preload,
     });
   });
 
@@ -430,6 +817,55 @@ export function compile(parts, onBaseplate) {
     }
   }
 
+  // Technic connections: coaxial rod↔hole and hub↔axle pairs.
+  const holeAt = new Map(), rodAt = new Map();
+  const push = (m, k, v) => { let a = m.get(k); if (!a) { a = []; m.set(k, a); } a.push(v); };
+  elements.forEach((e, i) => {
+    for (const h of e.holes) push(holeAt, cellKey(h.pos[0], h.pos[1], h.pos[2]) + '|' + h.axis, { el: i, ...h });
+    for (const rd of e.rods) push(rodAt, cellKey(rd.pos[0], rd.pos[1], rd.pos[2]) + '|' + rd.axis, { el: i, ...rd });
+  });
+  const techBonded = new Set();
+  const addTechBond = (a, b, pos) => {
+    if (a === b) return;
+    const lo = Math.min(a, b), hi = Math.max(a, b), key = lo * 100000 + hi;
+    if (techBonded.has(key)) return;
+    techBonded.add(key);
+    bonds.push({
+      a: lo, b: hi, y: pos[1] * PLATE,
+      pts: [[pos[0], pos[2]]],
+      w: 1, d: 1, p: [pos[0], pos[1] * PLATE, pos[2]],
+      studs: 6, lever: [3, 3, 3, 3], technic: true,
+    });
+  };
+  const techJointed = new Set();
+  elements.forEach((e, i) => {
+    for (const rd of e.rods) {
+      const k = cellKey(rd.pos[0], rd.pos[1], rd.pos[2]) + '|' + rd.axis;
+      for (const h of holeAt.get(k) || []) {
+        if (h.el === i) continue;
+        if (rd.kind === 'pin' && h.kind === 'pin') addTechBond(h.el, i, rd.pos);
+        else if ((rd.kind === 'axle' || rd.kind === 'hub') && h.kind === 'axle') addTechBond(h.el, i, rd.pos);
+        else if ((rd.kind === 'axle' || rd.kind === 'hub') && h.kind === 'pin') {
+          const jk = Math.min(h.el, i) * 100000 + Math.max(h.el, i);
+          if (!techJointed.has(jk)) {
+            techJointed.add(jk);
+            joints.push({
+              part: e.part, a: h.el, b: i,
+              p: [rd.pos[0], rd.pos[1] * PLATE, rd.pos[2]],
+              axis: axisVec(rd.axis), friction: 0.0005, limits: null,
+              motor: false, torque: 0, rpm: 0, technic: true,
+            });
+          }
+        }
+      }
+      if (rd.kind === 'hub') {
+        for (const o of rodAt.get(k) || []) {
+          if (o.el !== i && o.kind === 'axle') addTechBond(i, o.el, rd.pos);
+        }
+      }
+    }
+  });
+
   // Where a part lies on a tile there are no studs to hold it, but the tile
   // still carries it: a = tile, b = the part on top, with the patch they share.
   const rests = [], lids = new Map();
@@ -448,23 +884,48 @@ export function compile(parts, onBaseplate) {
     }
   });
 
+  const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const sub = (u, v) => [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
   const mesh = [];
   for (let i = 0; i < gears.length; i++) for (let j = i + 1; j < gears.length; j++) {
     const g = gears[i], h = gears[j];
-    if (g.y === h.y && Math.abs(Math.hypot(g.x - h.x, g.z - h.z) - g.r - h.r) < 0.03) mesh.push({ a: g, b: h });
+    if (elements[g.el].part === elements[h.el].part) continue;
+    const dd = Math.abs(dot(g.axis, h.axis)), d = sub(h.c, g.c);
+    if (g.kind === 'spur' && h.kind === 'spur' && dd > 0.99) {
+      const axial = Math.abs(dot(d, g.axis));
+      const perp = Math.hypot(d[0] - dot(d, g.axis) * g.axis[0], d[1] - dot(d, g.axis) * g.axis[1], d[2] - dot(d, g.axis) * g.axis[2]);
+      if (axial < 0.35 && Math.abs(perp - (g.r + h.r)) < 0.08) mesh.push({ kind: 'spur', a: g, b: h });
+    } else if (g.kind === 'bevel' && h.kind === 'bevel' && dd < 0.05) {
+      // Intersecting 90° bevel gears: pitch point lies at c_a + axis_a*(faceOff_a + r_b) == c_b + axis_b*(faceOff_b + r_a)
+      const pa = [g.c[0] + g.axis[0] * (g.faceOff + h.r), g.c[1] + g.axis[1] * (g.faceOff + h.r), g.c[2] + g.axis[2] * (g.faceOff + h.r)];
+      const pb = [h.c[0] + h.axis[0] * (h.faceOff + g.r), h.c[1] + h.axis[1] * (h.faceOff + g.r), h.c[2] + h.axis[2] * (h.faceOff + g.r)];
+      if (Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]) < 0.15) mesh.push({ kind: 'bevel', a: g, b: h, p: [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2, (pa[2] + pb[2]) / 2] });
+    } else if (((g.kind === 'worm' && h.kind === 'spur') || (g.kind === 'spur' && h.kind === 'worm')) && dd < 0.05) {
+      const w = g.kind === 'worm' ? g : h, s = g.kind === 'worm' ? h : g;
+      const dw = sub(s.c, w.c), alongW = dot(dw, w.axis), alongS = dot(dw, s.axis);
+      const u = [dw[0] - alongW * w.axis[0] - alongS * s.axis[0], dw[1] - alongW * w.axis[1] - alongS * s.axis[1], dw[2] - alongW * w.axis[2] - alongS * s.axis[2]];
+      const sep = Math.hypot(u[0], u[1], u[2]);
+      if (Math.abs(alongW) <= w.len + 0.15 && Math.abs(alongS) < 0.35 && Math.abs(sep - (w.r + s.r)) < 0.12) {
+        mesh.push({ kind: 'worm', a: w, b: s });
+      }
+    }
   }
-  return { elements, bonds, rests, joints, gears, mesh };
+  return { elements, bonds, rests, joints, gears, mesh, diffs };
 }
 
-// Turn each meshed gear by a fraction of a tooth so the teeth interleave.
+// Turn each meshed Y-axis spur gear by a fraction of a tooth so the teeth interleave.
 // Returns Map element index -> angle about +Y (drawing only).
 export function gearPhases(compiled) {
   const phase = new Map(), adj = new Map();
-  for (const m of compiled.mesh) for (const [p, q] of [[m.a, m.b], [m.b, m.a]]) {
-    if (!adj.has(p.el)) adj.set(p.el, []);
-    adj.get(p.el).push([p, q]);
+  for (const m of compiled.mesh) {
+    if (m.kind !== 'spur' || m.a.axis[1] < 0.5 || m.b.axis[1] < 0.5) continue;
+    for (const [p, q] of [[m.a, m.b], [m.b, m.a]]) {
+      if (!adj.has(p.el)) adj.set(p.el, []);
+      adj.get(p.el).push([p, q]);
+    }
   }
   for (const g of compiled.gears) {
+    if (g.kind !== 'spur' || g.axis[1] < 0.5) continue;
     if (phase.has(g.el)) continue;
     phase.set(g.el, 0);
     const todo = [g.el];

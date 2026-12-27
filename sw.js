@@ -1,4 +1,4 @@
-const CACHE_NAME = 'snapfall-v1';
+const CACHE_NAME = 'snapfall-v2';
 
 const PRECACHE_URLS = [
   './',

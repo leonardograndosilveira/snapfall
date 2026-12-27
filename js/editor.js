@@ -90,7 +90,10 @@ export class Editor {
       const see = (hit, stud) => { if (hit && (!best || hit.t < best.t)) best = { ...hit, id: p.id, part: p, stud }; };
       for (const e of O.elements) {
         if (e.shapes.every(s => s.k.startsWith('cyl'))) for (const s of e.shapes) see(rayCylinder(o, d, [s.c[0] + off[0], s.c[1] + off[1], s.c[2] + off[2]], 'XYZ'.indexOf(s.k[3]), s.r, s.hh));
-        else for (const s of e.space) see(rayBox(o, d, [s.a[0] + off[0], s.a[1] * PLATE + off[1], s.a[2] + off[2]], [s.b[0] + off[0], s.b[1] * PLATE + off[1], s.b[2] + off[2]]));
+        else for (const s of e.space) {
+          if (s.k === 'discX' || s.k === 'discZ') see(rayCylinder(o, d, [s.c[0] + off[0], s.c[1] + off[1], s.c[2] + off[2]], s.k === 'discX' ? 0 : 2, s.r, s.hx));
+          else see(rayBox(o, d, [s.a[0] + off[0], s.a[1] * PLATE + off[1], s.a[2] + off[2]], [s.b[0] + off[0], s.b[1] * PLATE + off[1], s.b[2] + off[2]]));
+        }
         // a stud counts as the top it stands on, so its side does not let the pointer slip past
         for (const s of e.studs) see(rayBox(o, d, [s[0] - 0.3 + off[0], s[1] * PLATE + off[1], s[2] - 0.3 + off[2]], [s[0] + 0.3 + off[0], s[1] * PLATE + STUD_H + off[1], s[2] + 0.3 + off[2]]), s[1]);
       }
@@ -112,21 +115,24 @@ export class Editor {
   // ---------------------------------------------------------------- snapping
   lookup(skip = null) {
     if (this.maps && this.maps.skip === skip) return this.maps;
-    const studs = new Set(), sockets = new Set(), rest = [];
+    const studs = new Set(), sockets = new Set(), holes = new Map(), rods = new Map(), rest = [];
+    const addMap = (m, k, v) => { let s = m.get(k); if (!s) { s = new Set(); m.set(k, s); } s.add(v); };
     for (const p of this.parts) {
       if (skip && skip.has(p.id)) continue;
       rest.push(p);
       for (const e of oriented(p.t, p.r).elements) {
         for (const s of e.studs) studs.add(cellKey(s[0] + p.x, s[1] + p.y, s[2] + p.z));
         for (const s of e.sockets) sockets.add(cellKey(s[0] + p.x, s[1] + p.y, s[2] + p.z));
+        for (const h of e.holes) addMap(holes, cellKey(h.pos[0] + p.x, h.pos[1] + p.y, h.pos[2] + p.z) + '|' + h.axis, h.kind);
+        for (const rd of e.rods) addMap(rods, cellKey(rd.pos[0] + p.x, rd.pos[1] + p.y, rd.pos[2] + p.z) + '|' + rd.axis, rd.kind);
       }
     }
-    return (this.maps = { skip, studs, sockets, rest });
+    return (this.maps = { skip, studs, sockets, holes, rods, rest });
   }
-  // fits: nothing overlaps and it is on the mat. held: on the table or on studs.
+  // fits: nothing overlaps and it is on the mat. held: on the table, on studs, or via coaxial Technic rod/hole.
   // full: the build has as many parts as one can hold.
   test(list, skip = null) {
-    const { studs, sockets, rest } = this.lookup(skip);
+    const { studs, sockets, holes, rods, rest } = this.lookup(skip);
     if (rest.length + list.length > MAX_PARTS) return { fits: false, held: false, full: true };
     let fits = true, held = false, near = rest;
     if (list.length > 3) {                                 // only what is inside the box round the whole set can clash
@@ -141,6 +147,13 @@ export class Editor {
       if (!fits) break;
       if (!held) for (const e of oriented(p.t, p.r).elements) {
         if (e.sockets.some(s => studs.has(cellKey(s[0] + p.x, s[1] + p.y, s[2] + p.z))) || e.studs.some(s => sockets.has(cellKey(s[0] + p.x, s[1] + p.y, s[2] + p.z)))) { held = true; break; }
+        if (e.holes.some(h => rods.has(cellKey(h.pos[0] + p.x, h.pos[1] + p.y, h.pos[2] + p.z) + '|' + h.axis))) { held = true; break; }
+        if (e.rods.some(rd => {
+          const k = cellKey(rd.pos[0] + p.x, rd.pos[1] + p.y, rd.pos[2] + p.z) + '|' + rd.axis;
+          if (holes.has(k)) return true;
+          const rk = rods.get(k);
+          return rk && ((rd.kind === 'hub' && rk.has('axle')) || (rd.kind === 'axle' && rk.has('hub')));
+        })) { held = true; break; }
       }
     }
     return { fits, held };
@@ -161,26 +174,69 @@ export class Editor {
   place(list, hit, skip = null, grip = null) {
     if (!hit) return null;
     const s = this.spotFor(list, hit, skip, grip), b = extent(list), gear = list.length === 1 && PARTS[list[0].t].gear;
-    if (!gear && s.fits && s.held) return s;
-    // One stud off (two for long pieces) there may be a place it does go: into
-    // a gap, between wheels. For a gear, one where its teeth meet another's.
+    const tech = list.length === 1 && oriented(list[0].t, list[0].r).elements.some(e => e.holes.length || e.rods.length);
+    if (!gear && !tech && s.fits && s.held) return s;
+    const { holes, rods } = this.lookup(skip);
+    const hasPortSnap = p => oriented(p.t, p.r).elements.some(e =>
+      e.holes.some(h => rods.has(cellKey(h.pos[0] + p.x, h.pos[1] + p.y, h.pos[2] + p.z) + '|' + h.axis)) ||
+      e.rods.some(rd => {
+        const k = cellKey(rd.pos[0] + p.x, rd.pos[1] + p.y, rd.pos[2] + p.z) + '|' + rd.axis;
+        return holes.has(k) || (rods.get(k) && ((rd.kind === 'hub' && rods.get(k).has('axle')) || (rd.kind === 'axle' && rods.get(k).has('hub'))));
+      })
+    );
     const gx = grip ? grip[0] : b.w / 2, gz = grip ? grip[1] : b.d / 2, x0 = Math.min(...s.list.map(p => p.x)), z0 = Math.min(...s.list.map(p => p.z));
-    const far = (x, z) => Math.hypot(x + gx - hit.p[0], z + gz - hit.p[2]);
-    let best = s.fits && s.held ? s : null, least = best ? far(x0, z0) : Infinity, meshed = gear && best ? this.meshes(s.list[0], skip) : false;
+    const far = (x, z, dy = 0) => Math.hypot(x + gx - hit.p[0], z + gz - hit.p[2]) + Math.abs(dy) * 0.15;
+    let best = s.fits && s.held ? s : null;
+    let score = best ? (tech && hasPortSnap(s.list[0]) ? 2 : 0) + (gear && this.meshes(s.list[0], skip) ? 1 : 0) : -1;
+    let least = best ? far(x0, z0, 0) : Infinity;
     const rx = b.w >= 4 && !gear ? 2 : 1, rz = b.d >= 4 && !gear ? 2 : 1;
-    for (let dx = -rx; dx <= rx; dx++) for (let dz = -rz; dz <= rz; dz++) {
-      if ((!dx && !dz) || (dx && dz && !gear)) continue;
-      const l = s.list.map(p => ({ ...p, x: p.x + dx, z: p.z + dz })), t = this.test(l, skip);
+    const dys = tech ? [0, -1, 1, -2, 2, -3, 3] : [0];
+    for (const dy of dys) for (let dx = -rx; dx <= rx; dx++) for (let dz = -rz; dz <= rz; dz++) {
+      if ((!dx && !dz && !dy) || (dx && dz && !gear && !tech)) continue;
+      const l = s.list.map(p => ({ ...p, x: p.x + dx, y: p.y + dy, z: p.z + dz })), t = this.test(l, skip);
       if (!t.fits || !t.held) continue;
-      const m = gear ? this.meshes(l[0], skip) : false, f = far(x0 + dx, z0 + dz);
-      if (best && (meshed && !m || meshed === m && f >= least)) continue;
-      best = { list: l, ...t }; least = f; meshed = m;
+      const sc = (tech && hasPortSnap(l[0]) ? 2 : 0) + (gear && this.meshes(l[0], skip) ? 1 : 0);
+      const f = far(x0 + dx, z0 + dz, dy);
+      if (best && (sc < score || (sc === score && f >= least))) continue;
+      best = { list: l, ...t }; score = sc; least = f;
     }
     return best || s;
   }
   meshes(p, skip) {
-    const r = PARTS[p.t].gear;
-    return this.lookup(skip).rest.some(q => PARTS[q.t].gear && q.y === p.y && Math.abs(Math.hypot(q.x + PARTS[q.t].gear - p.x - r, q.z + PARTS[q.t].gear - p.z - r) - r - PARTS[q.t].gear) < 0.03);
+    const o = oriented(p.t, p.r), gears = o.elements.filter(e => e.gear).map(e => e.gear);
+    if (!gears.length) return false;
+    const oy = p.y * PLATE;
+    return this.lookup(skip).rest.some(q => {
+      const Q = oriented(q.t, q.r);
+      return Q.elements.some(f => {
+        if (!f.gear) return false;
+        const h = f.gear, hc = [h.c[0] + q.x, h.c[1] + q.y * PLATE, h.c[2] + q.z];
+        return gears.some(g => {
+          const gc = [g.c[0] + p.x, g.c[1] + oy, g.c[2] + p.z];
+          const dd = Math.abs(g.axis[0] * h.axis[0] + g.axis[1] * h.axis[1] + g.axis[2] * h.axis[2]);
+          const d = [hc[0] - gc[0], hc[1] - gc[1], hc[2] - gc[2]];
+          if (g.kind === 'spur' && h.kind === 'spur' && dd > 0.99) {
+            const ax = Math.abs(d[0] * g.axis[0] + d[1] * g.axis[1] + d[2] * g.axis[2]);
+            const perp = Math.hypot(d[0] - ax * g.axis[0], d[1] - ax * g.axis[1], d[2] - ax * g.axis[2]);
+            return ax < 0.35 && Math.abs(perp - (g.r + h.r)) < 0.08;
+          }
+          if (g.kind === 'bevel' && h.kind === 'bevel' && dd < 0.05) {
+            const pa = [gc[0] + g.axis[0] * (g.faceOff + h.r), gc[1] + g.axis[1] * (g.faceOff + h.r), gc[2] + g.axis[2] * (g.faceOff + h.r)];
+            const pb = [hc[0] + h.axis[0] * (h.faceOff + g.r), hc[1] + h.axis[1] * (h.faceOff + g.r), hc[2] + h.axis[2] * (h.faceOff + g.r)];
+            return Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]) < 0.15;
+          }
+          if (((g.kind === 'worm' && h.kind === 'spur') || (g.kind === 'spur' && h.kind === 'worm')) && dd < 0.05) {
+            const w = g.kind === 'worm' ? g : h, sp = g.kind === 'worm' ? h : g;
+            const dw = g.kind === 'worm' ? d : [-d[0], -d[1], -d[2]];
+            const alongW = dw[0] * w.axis[0] + dw[1] * w.axis[1] + dw[2] * w.axis[2];
+            const alongS = dw[0] * sp.axis[0] + dw[1] * sp.axis[1] + dw[2] * sp.axis[2];
+            const sep = Math.hypot(dw[0] - alongW * w.axis[0] - alongS * sp.axis[0], dw[1] - alongW * w.axis[1] - alongS * sp.axis[1], dw[2] - alongW * w.axis[2] - alongS * sp.axis[2]);
+            return Math.abs(alongW) <= w.len + 0.15 && Math.abs(alongS) < 0.35 && Math.abs(sep - (w.r + sp.r)) < 0.12;
+          }
+          return false;
+        });
+      });
+    });
   }
   spotFor(list, hit, skip, grip) {
     const b = extent(list), at = (x, y, z) => list.map(p => ({ ...p, x: p.x + x, y: p.y + y, z: p.z + z }));

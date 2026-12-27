@@ -342,6 +342,7 @@ export class UI {
       ['Stud grip', 'One stud holds about 1 N, the weight of 100 g. Lower it for a fragile model, raise it for a tough one.'],
       ['Baseplate', 'On: the bottom bricks lock to the table. Off: models stand free and can tip over.'],
       ['Gears', 'Two gears mesh when they sit at the same height with their rims touching.'],
+      ['Technic & differentials', 'Pin liftarms and frames together, slide axles through pinholes to spin freely or through cross-holes to lock gears and wheels. Bevel gears turn a drive 90°, worm gears give high-torque self-locking reduction, and Open vs Torsen differentials split torque between two wheels (Torsen resists one wheel spinning away).'],
       ['Wheels and motors', 'Drive axles turn on their own. Set speed and direction with the Motors tool.']]) dl.append(el('dt', { text: t }), el('dd', { text: x }));
     body.append(dl);
   }

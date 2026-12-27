@@ -161,7 +161,59 @@ function castle() {
 const post = (x, z) => [...Array.from({ length: 9 }, (_, i) => brick(x, i * 3, z, 1, 2, i % 2 ? C.white : C.red)), plate(x - 1, 27, z - 1, 4, 4, C.yellow)];
 const town = () => [...house(-12, -8), ...moved(quarter(rover()), -9, 5), ...tree(3, -9), ...tree(9, -5, 2), ...post(9, 4)];
 
+function diffsDemo() {
+  return [
+    // Front rig: OPEN differential (grey cage, tan spider bevel gears) on a brick riser
+    brick(-3, 0, 3, 6, 1, C.grey),
+    { t: 'diff_open', x: -4, y: 3, z: 2, r: 0, c: C.white },
+    { t: 'tw', x: -4, y: 3, z: 1, r: 0, c: C.yellow },
+    { t: 'tw', x: 2, y: 3, z: 1, r: 0, c: C.yellow },
+    brick(-1, 0, 5, 2, 1, C.grey), brick(-1, 3, 5, 2, 1, C.grey),
+    { t: 'tm', x: -2, y: 6, z: 5, r: 2, c: C.blue, p: { rpm: 180, dir: 1 } },
+    { t: 'tg8', x: -2, y: 6, z: 5, r: 0, c: C.orange },
+
+    // Back rig: TORSEN differential (black frame, blue pins, red bush, silver worm)
+    brick(-4, 0, -5, 8, 1, C.black),
+    { t: 'diff_torsen', x: -5, y: 3, z: -6, r: 0, c: C.white },
+    { t: 'tw', x: -5, y: 3, z: -7, r: 0, c: C.red },
+    { t: 'tw', x: 3, y: 3, z: -7, r: 0, c: C.red },
+    brick(-2, 0, -3, 2, 1, C.black), brick(-2, 3, -3, 2, 1, C.black),
+    { t: 'tm', x: -3, y: 6, z: -3, r: 2, c: C.blue, p: { rpm: 180, dir: 1 } },
+    { t: 'tg8', x: -3, y: 6, z: -3, r: 0, c: C.orange },
+  ];
+}
+
+function gearboxDemo() {
+  const p = [];
+  // Output Z-axis shaft carrying 24T spur (driven by worm above) + 12T bevel gear
+  p.push(brick(0, 0, -1, 3, 1, C.grey), plate(0, 3, -1, 3, 1, C.grey), plate(0, 4, -1, 3, 1, C.grey));
+  p.push({ t: 'tb1x3', x: 0, y: 5, z: -1, r: 0, c: C.black });
+  p.push(brick(0, 0, 1, 3, 1, C.grey), plate(0, 3, 1, 3, 1, C.grey), plate(0, 4, 1, 3, 1, C.grey));
+  p.push({ t: 'tb1x3', x: 0, y: 5, z: 1, r: 0, c: C.black });
+  p.push({ t: 'ax5', x: 1, y: 5, z: -2, r: 1, c: C.grey });
+  p.push({ t: 'tg24', x: 0, y: 2, z: 0, r: 1, c: C.yellow });
+  p.push({ t: 'bv12', x: 1, y: 5, z: 2, r: 3, c: C.orange });
+
+  // Upper X-axis worm shaft (motor -> axle 5 -> worm gear -> bearing support)
+  p.push(brick(-3, 0, 0, 2, 1, C.grey), brick(-3, 3, 0, 2, 1, C.grey), brick(-3, 6, 0, 2, 1, C.grey), plate(-3, 9, 0, 2, 1, C.grey));
+  p.push({ t: 'tm', x: -3, y: 10, z: 0, r: 0, c: C.red, p: { rpm: 240, dir: 1 } });
+  p.push({ t: 'ax5', x: -1, y: 10, z: 0, r: 0, c: C.grey });
+  p.push({ t: 'worm', x: 1, y: 10, z: 0, r: 0, c: C.grey });
+  p.push(brick(3, 0, -1, 1, 3, C.grey), brick(3, 3, -1, 1, 3, C.grey), brick(3, 6, -1, 1, 3, C.grey), plate(3, 9, -1, 1, 3, C.grey));
+  p.push({ t: 'tb1x3', x: 3, y: 10, z: -1, r: 1, c: C.black });
+
+  // 90° bevel output shaft (bevel 12T -> axle 3 -> bearing support -> lime wheel)
+  p.push(brick(3, 0, 2, 1, 3, C.grey), plate(3, 3, 2, 1, 3, C.grey), plate(3, 4, 2, 1, 3, C.grey));
+  p.push({ t: 'tb1x3', x: 3, y: 5, z: 2, r: 1, c: C.black });
+  p.push({ t: 'ax3', x: 2, y: 5, z: 3, r: 0, c: C.grey });
+  p.push({ t: 'bv12', x: 2, y: 5, z: 3, r: 2, c: C.blue });
+  p.push({ t: 'tw', x: 4, y: 2, z: 1, r: 0, c: C.lime });
+  return p;
+}
+
 export const MODELS = [
+  { id: 'diffs', name: 'Open vs Torsen diff', hint: 'Pull one wheel to feel Open vs Torsen torque split', make: diffsDemo, base: true },
+  { id: 'gearbox', name: 'Worm & bevel drive', hint: 'Self-locking worm reduction and 90° bevel drive', make: gearboxDemo, base: true },
   { id: 'town', name: 'Tiny town', hint: 'Watch the rover, then drop the house', make: town, base: false },
   { id: 'tower', name: 'Tower of 20', hint: 'Stands still until you shake the table', make: () => tower(20), base: false },
   { id: 'overhang', name: 'Overhang', hint: 'Set weights on the tip until it snaps', make: overhang, base: true },

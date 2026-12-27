@@ -316,8 +316,9 @@ export class BrickView {
     const count = new Map(); this.items.length = 0;
     for (const p of parts) PARTS[p.t].elements.forEach((e, sub) => {
       const key = p.t + '/' + sub, slot = count.get(key) || 0; count.set(key, slot + 1);
-      const ph = e.gear && phases ? phases.get(this.items.length) || 0 : 0;
-      this.items.push({ key, slot, color: p.c, base: partMatrix(p, new THREE.Matrix4(), e.gear ? ph || p.r * Math.PI / 2 : 0), part: p });
+      const yGear = e.gear && e.gear.axis[1] > 0.5;
+      const ph = yGear && phases ? phases.get(this.items.length) || 0 : 0;
+      this.items.push({ key, slot, color: p.c, base: partMatrix(p, new THREE.Matrix4(), yGear ? ph || p.r * Math.PI / 2 : 0), part: p });
     });
     for (const [key, n] of count) this.pool(key, n);
     for (const [key, p] of this.pools) { p.mesh.count = count.get(key) || 0; p.mesh.visible = p.mesh.count > 0; }
@@ -500,9 +501,24 @@ export class Ghost {
         PARTS[p.t].elements.forEach((e, sub) => {
           const k = p.t + '/' + sub; if (!by.has(k)) by.set(k, []); by.get(k).push(M);
           if (parts.length < 2 || (parts.length < 60 && e.shapes[0].k !== 'hull')) for (const s of e.space) {
-            const g = new THREE.EdgesGeometry(s.k === 'disc' ? new THREE.CylinderGeometry(s.r, s.r, (s.y1 - s.y0) * PLATE + 0.04, 32) : new THREE.BoxGeometry(s.b[0] - s.a[0] + 0.04, (s.b[1] - s.a[1]) * PLATE + 0.04, s.b[2] - s.a[2] + 0.04), 30);
+            let geom, c;
+            if (s.k === 'disc') {
+              geom = new THREE.CylinderGeometry(s.r, s.r, (s.y1 - s.y0) * PLATE + 0.04, 32);
+              c = [s.c[0], (s.y0 + s.y1) / 2 * PLATE, s.c[1]];
+            } else if (s.k === 'discX') {
+              geom = new THREE.CylinderGeometry(s.r, s.r, s.hx * 2 + 0.04, 28);
+              geom.rotateZ(Math.PI / 2);
+              c = [s.c[0], s.c[1], s.c[2]];
+            } else if (s.k === 'discZ') {
+              geom = new THREE.CylinderGeometry(s.r, s.r, s.hx * 2 + 0.04, 28);
+              geom.rotateX(Math.PI / 2);
+              c = [s.c[0], s.c[1], s.c[2]];
+            } else {
+              geom = new THREE.BoxGeometry(s.b[0] - s.a[0] + 0.04, (s.b[1] - s.a[1]) * PLATE + 0.04, s.b[2] - s.a[2] + 0.04);
+              c = [0, 1, 2].map(i => (s.a[i] + s.b[i]) / 2 * (i === 1 ? PLATE : 1));
+            }
+            const g = new THREE.EdgesGeometry(geom, 30); geom.dispose();
             const l = new THREE.LineSegments(g, this.line);
-            const c = s.k === 'disc' ? [s.c[0], (s.y0 + s.y1) / 2 * PLATE, s.c[1]] : [0, 1, 2].map(i => (s.a[i] + s.b[i]) / 2 * (i === 1 ? PLATE : 1));
             l.matrixAutoUpdate = false; l.matrix.multiplyMatrices(M, new THREE.Matrix4().makeTranslation(c[0], c[1], c[2])); this.group.add(l);
           }
         });

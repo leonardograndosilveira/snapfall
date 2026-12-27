@@ -171,7 +171,7 @@ dialog::backdrop { background: rgb(28 20 30 / .5); }
 .btn.main { background: var(--pick); color: var(--on-pick); }
 .note { color: var(--soft); font-size: 14px; }
 .body dl { display: grid; grid-template-columns: auto 1fr; gap: 7px 14px; margin: 0; } .body dt { font-weight: 600; } .body dd { margin: 0; color: var(--soft); }
-@media (max-width: 480px) { .body dl { grid-template-columns: 1fr; gap: 0; } .body dd { margin: 0 0 11px; } }
+@media (max-width: 480px) { .body dl { grid-template-columns: 1fr; gap: 0; } .body dd { margin: 0 0 11px; } #tabs button { padding: 0 7px; font-size: 13.5px; } }
 
 .wide-only { display: none; }
 @media (max-width: 759px) and (orientation: portrait), (max-width: 759px) and (min-height: 541px) {
