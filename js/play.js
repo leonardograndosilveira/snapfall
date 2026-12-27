@@ -47,7 +47,7 @@ export class Play {
     this.props.clear();
     if (this.sim) { this.sim.dispose(); this.sim = null; }
     this.seams.hide(); this.view.setStress(false); this.stage.table.position.set(0, 0, 0);
-    this.lifted = null; this.hold = 0; this.lookBack(); this.ui.tag(null);
+    this.lifted = null; this.hold = 0; this.lookBack(); this.ui.tag(null); this.ui.diffHud(null);
   }
   reset() { const p = this.paused; this.start(); this.paused = p; this.view.layoutAgain(); this.stage.dirty = true; }
   setPaused(on) { this.paused = on; if (on) { this.release(); audio.quake(0); } }
@@ -98,7 +98,12 @@ export class Play {
   tap(at) {
     if (!this.sim) return;
     const t = this.state.play, h = this.hit(at);
-    if (!h) return;
+    if (!h) {
+      const last = this.emptyTap; this.emptyTap = at;
+      if (last && at.t - last.t < 360 && Math.hypot(at.x - last.x, at.y - last.y) < 24) { this.ui.app.frameAll(); this.emptyTap = null; audio.tick(); }
+      return;
+    }
+    this.emptyTap = null;
     this.at = at;
     if (t === 'weight') this.addWeight(h);
     else if (t === 'cannon') this.fire(h);
@@ -281,9 +286,31 @@ export class Play {
     this.band.quaternion.setFromUnitVectors(_y, b.clone().sub(a).normalize());
     this.tip.position.copy(a);
     this.seams.color(g.force / 8, this.band.material.color);
-    const s = this.stage.project(g.at); this.ui.tag(`${g.force.toFixed(1)} N`, s.x + 14, s.y - 34, '#' + this.band.material.color.getHexString());
+    const w = g.rec && !g.rec.ground ? g.rec.rb.angvel() : null;
+    const wmag = w ? Math.hypot(w.x, w.y, w.z) : 0;
+    const label = wmag > 0.35 ? `${g.force.toFixed(1)} N · ${Math.round(wmag * 30 / Math.PI)} rpm` : `${g.force.toFixed(1)} N`;
+    const s = this.stage.project(g.at); this.ui.tag(label, s.x + 14, s.y - 34, '#' + this.band.material.color.getHexString());
     this.stage.dirty = true;
   }
-  showHud() { this.hud = 0; if (this.sim) this.ui.hud(this.sim.stats(), this.seams); }
+  showHud() {
+    this.hud = 0;
+    if (!this.sim) return;
+    this.ui.hud(this.sim.stats(), this.seams);
+    if (this.sim.diffs.length) {
+      const rpmOf = (elIdx, axis) => {
+        const rec = this.sim.elements[elIdx]?.rec;
+        if (!rec || rec.ground) return 0;
+        const M = rec.R, nx = M[0] * axis[0] + M[1] * axis[1] + M[2] * axis[2], ny = M[3] * axis[0] + M[4] * axis[1] + M[5] * axis[2], nz = M[6] * axis[0] + M[7] * axis[1] + M[8] * axis[2];
+        const w = rec.rb.angvel();
+        return Math.round(Math.abs(w.x * nx + w.y * ny + w.z * nz) * 30 / Math.PI);
+      };
+      this.ui.diffHud(this.sim.diffs.map(d => ({
+        kind: d.kind,
+        l: rpmOf(d.left, d.axis),
+        r: rpmOf(d.right, d.axis),
+        c: rpmOf(d.carrier, d.axis),
+      })));
+    } else this.ui.diffHud(null);
+  }
 }
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _y = new THREE.Vector3(0, 1, 0), _s = new THREE.Matrix4();

@@ -63,7 +63,8 @@ class App {
   get name() { return this.editor.title.name; }
   begin() {
     const hot = window.claude?.hot, last = this.store.last(), { stage } = this;
-    this.theme(); this.ui.init(); this.ui.category(this.state.cat, true);
+    try { this.themeChoice = localStorage.getItem('snapfall_theme') || 'auto'; } catch { this.themeChoice = 'auto'; }
+    this.setThemeChoice(this.themeChoice, false); this.ui.init(); this.ui.category(this.state.cat, true);
     if (last && last.build.parts.length) this.open(last.build, last.name, true, last.id); else { const m = makeModel('town'); this.open(m, m.name, true); }
     this.build.setTool('build'); this.build.cancel();
     this.wire(); this.measure(); stage.rig.goal.yaw = 0.55; stage.rig.goal.pitch = 0.42; this.frameAll(); stage.rig.snap();
@@ -206,6 +207,13 @@ class App {
     c.addEventListener('webglcontextlost', e => { e.preventDefault(); this.keepBuild(); });
     c.addEventListener('webglcontextrestored', () => { this.stage.dirty = true; });
   }
+  setThemeChoice(mode, save = true) {
+    this.themeChoice = mode === 'dark' || mode === 'light' ? mode : 'auto';
+    if (save) try { localStorage.setItem('snapfall_theme', this.themeChoice); } catch { /* ignore */ }
+    if (this.themeChoice === 'auto') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = this.themeChoice;
+    this.theme();
+  }
   theme() {
     const t = document.documentElement.dataset.theme;
     this.stage.setTheme(t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
@@ -215,13 +223,14 @@ class App {
     cancelAnimationFrame(this.fitting); this.fitting = requestAnimationFrame(() => this.measure());
   }
   measure() {
-    const box = id => { const r = document.getElementById(id).getBoundingClientRect(); return r.width && r.height ? r : null; }, W = innerWidth, H = innerHeight;
-    const top = Math.max(0, box('top')?.bottom || 0, box('hud')?.bottom || 0); let bottom = 0, left = 0, right = 0;
+    const box = id => { const r = document.getElementById(id)?.getBoundingClientRect(); return r && r.width && r.height ? r : null; }, W = innerWidth, H = innerHeight;
+    const top = Math.max(0, box('top')?.bottom || 0, box('hud')?.bottom || 0, box('diffHud')?.bottom || 0); let bottom = 0, left = 0, right = 0;
     for (const id of ['tools', 'colors', 'tray', 'picker', 'opts']) { const r = box(id); if (!r) continue; if (r.width > W * 0.45) bottom = Math.max(bottom, H - r.top); else if (r.left < W / 2) left = Math.max(left, r.right); else right = Math.max(right, W - r.left); }
     const p = [top, bottom, left, right].map(Math.round).join();
     if (p !== this.padded) { this.padded = p; this.slid = true; this.stage.inset(top, bottom, left, right); }
   }
   key(e) {
+    if (e.key === 'Escape' && !document.getElementById('colorPop').hidden) { e.preventDefault(); this.ui.toggleColorPop(false); return; }
     if (document.getElementById('sheet').open || e.altKey) return;
     const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey, on = e.target, b = this.build, playing = this.mode === 'play', walk = k.startsWith('arrow') || k.startsWith('page');
     if (on instanceof HTMLInputElement && (on.type !== 'range' || walk)) return;

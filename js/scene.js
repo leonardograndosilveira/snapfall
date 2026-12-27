@@ -487,10 +487,15 @@ export class Ghost {
     this.fill = new THREE.MeshStandardMaterial({ roughness: 0.4, vertexColors: true, transparent: true, opacity: 0.72, depthWrite: true });
     this.first = new THREE.MeshBasicMaterial({ colorWrite: false });      // laid down before the tint, so only the outside shows
     this.line = new THREE.LineBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.95 });
+    // Reusable golden halo rings highlighting live gear-mesh contact points
+    this.ringGroup = new THREE.Group(); this.ringGroup.visible = false; scene.add(this.ringGroup);
+    const rg = new THREE.TorusGeometry(0.42, 0.055, 10, 28);
+    const rm = new THREE.MeshBasicMaterial({ color: '#ffb800', toneMapped: false, transparent: true, opacity: 0.92, depthTest: false });
+    this.rings = Array.from({ length: 4 }, () => { const m = new THREE.Mesh(rg, rm); m.renderOrder = 8; m.visible = false; this.ringGroup.add(m); return m; });
     this.key = '';
   }
-  set(parts, ok) {
-    if (!parts || !parts.length) { this.group.visible = false; return; }
+  set(parts, ok, snap = null) {
+    if (!parts || !parts.length) { this.hide(); return; }
     const key = parts.map(p => p.t + p.r + ',' + (p.x - parts[0].x) + ',' + (p.y - parts[0].y) + ',' + (p.z - parts[0].z)).join(';');
     if (key !== this.key) {
       this.key = key;
@@ -532,8 +537,17 @@ export class Ghost {
     this.fill.color.set(ok ? '#2fd06a' : '#ff3b30'); this.fill.emissive.set(ok ? '#0a5a26' : '#6b0d08');
     this.line.color.set(ok ? '#0fae4b' : '#e0140a');
     this.group.visible = true;
+    const ms = ok && snap?.meshes?.length ? snap.meshes : null;
+    this.ringGroup.visible = !!ms;
+    this.rings.forEach((ring, i) => {
+      if (!ms || i >= ms.length) { ring.visible = false; return; }
+      const m = ms[i], ax = m.axis || [0, 0, 1];
+      ring.position.set(m.p[0], m.p[1], m.p[2]);
+      ring.quaternion.setFromUnitVectors(V(0, 0, 1), V(ax[0], ax[1], ax[2]).normalize());
+      ring.visible = true;
+    });
   }
-  hide() { this.group.visible = false; }
+  hide() { this.group.visible = false; this.ringGroup.visible = false; }
 }
 
 // Small pictures of parts for the tray, and of saved builds.

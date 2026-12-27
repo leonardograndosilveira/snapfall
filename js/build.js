@@ -24,6 +24,7 @@ export class Build {
     this.laid = false;                                     // and it is a copy, which nobody chose
     this.lost = null; this.run = null; this.clip = [];
     this.red = false;                                      // what is in the way is outlined, and Swap out is on offer
+    try { this.placedAny = localStorage.getItem('snapfall_tip_seen') === '1'; } catch { this.placedAny = false; }
   }
   get tool() { return this.state.tool; }
   get picked() { return this.editor.picked; }
@@ -280,14 +281,22 @@ export class Build {
       const b = extent(h.list), o = this.editor.bounds([hit.part]);
       if (o.x1 - o.x0 === b.w && o.z1 - o.z0 === b.d) { hit = { ...hit, p: [(o.x0 + o.x1) / 2, hit.p[1], (o.z0 + o.z1) / 2] }; this.setSpot(this.editor.place(h.list, hit, h.ids)); return; }
     }
-    this.setSpot(hit ? this.editor.place(h.list, hit, h.ids, h.grip) : null);
+    const hid = hit ? (hit.id ?? -1) : null;
+    if (hid !== h.lastHitId) { h.lastHitId = hid; h.manualRot = false; }
+    this.setSpot(hit ? this.editor.place(h.list, hit, h.ids, h.grip, !h.manualRot) : null);
   }
   setSpot(s) {
     const h = this.held, was = this.spot, on = !!was && was === h?.offer; this.spot = s; this.stage.dirty = true; this.seenIn = this.editor.parts;
     if (h?.kind === 'copy' && !this.ui.touch && !this.cursor && !this.mouse) h.offer = s;      // the pointer is elsewhere, on the panel: a click on it will do
     if (this.ui.touch || !this.cursor) this.calm();        // one that hangs on the mouse may be on its way to the button
-    if (!s) this.ghost.hide(); else this.ghost.set(s.list, s.fits && s.held);
-    if (!was !== !s || (s && was && (s.fits && s.held) !== (was.fits && was.held)) || on !== (!!s && s === h?.offer)) this.ui.context();
+    if (s && s.fits && s.held && !s.snap) s.snap = this.editor.analyzeSnap(s.list, h?.ids);
+    const snapKey = s?.snap ? `${s.snap.studs},${s.snap.locks},${s.snap.bearings},${s.snap.onTable},${s.snap.meshes.map(m => m.kind + m.ratio).join()}` : '';
+    const yNow = s?.list[0]?.y;
+    if (!s) this.ghost.hide(); else this.ghost.set(s.list, s.fits && s.held, s.snap);
+    if (!was !== !s || (s && was && (s.fits && s.held) !== (was.fits && was.held)) || on !== (!!s && s === h?.offer) || snapKey !== this.lastSnapKey || yNow !== this.lastSpotY) {
+      this.lastSnapKey = snapKey; this.lastSpotY = yNow;
+      this.ui.context();
+    }
   }
   refresh() {
     const h = this.held;
@@ -305,11 +314,17 @@ export class Build {
   }
   rotate() {
     this.calm(); if (this.held) this.held.offer = null;
-    if (this.held?.kind === 'new') { const p = this.held.pivot; this.state.rot = (this.state.rot + 1) & 3; this.takeNew(); this.held.pivot = p; }
+    if (this.held?.kind === 'new') {
+      const p = this.held.pivot;
+      this.state.rot = ((this.spot?.list[0]?.r ?? this.state.rot) + 1) & 3;
+      this.takeNew();
+      this.held.pivot = p;
+      this.held.manualRot = true;
+    }
     else if (!this.held && this.tool === 'select') { if (!this.picked.size) return; this.lift(new Set(this.picked), false, true); }
     if (this.held && this.held.kind !== 'new') { this.held.list = turnSet(this.held.list); this.held.grip = null; }
     else if (!this.held) { this.state.rot = (this.state.rot + 1) & 3; return; }
-    audio.tick(); this.refresh();
+    audio.tick(); if (this.ui.touch) this.buzz(6); this.refresh();
   }
   // Arrow keys and buttons: shift the preview one stud, seen from the camera.
   shift(dx, dy, dz) {
@@ -354,7 +369,12 @@ export class Build {
   }
   // The hand is empty again and the parts are on the table.
   release() { this.calm(); this.lifted = null; this.held = null; this.spot = null; this.pin = null; this.ghost.hide(); }
-  put(made) { audio.snap(made.reduce((m, p) => m + PARTS[p.t].mass, 0)); this.pops.push({ ids: new Set(made.map(p => p.id)), t: 0 }); }
+  put(made) {
+    audio.snap(made.reduce((m, p) => m + PARTS[p.t].mass, 0));
+    this.pops.push({ ids: new Set(made.map(p => p.id)), t: 0 });
+    if (this.ui.touch) this.buzz(6);
+    if (!this.placedAny) { this.placedAny = true; try { localStorage.setItem('snapfall_tip_seen', '1'); } catch { /* ignore */ } }
+  }
   after(h, list, group) {
     if (group) { this.fresh = true; this.laid = false; this.loose(new Set(list.map(p => p.id))); }
     this.remark(); this.ui.context();
@@ -510,7 +530,14 @@ export class Build {
       else if (this.tool === 'motors') { this.state.tuned = null; this.mark(); this.ui.context(); }
       return;
     }
-    if (at.touch) { const had = this.spot; this.aim(at, false, true); if (!had !== !this.spot) this.ui.context(); audio.tick(); return; }
+    if (at.touch) {
+      const hit = this.editor.pick(this.stage.ray(at.x, at.y));
+      if (!hit) {
+        const last = this.emptyTap; this.emptyTap = at;
+        if (last && at.t - last.t < 360 && Math.hypot(at.x - last.x, at.y - last.y) < 24) { this.ui.app.frameAll(); this.emptyTap = null; audio.tick(); return; }
+      } else this.emptyTap = null;
+      const had = this.spot; this.aim(at, false, true); if (!had !== !this.spot) this.ui.context(); audio.tick(); return;
+    }
     if (h.kind === 'new' && (at.shift || at.ctrl)) {       // straight from building to selecting
       const hit = this.target(at); if (hit) { this.ui.app.setTool('select'); this.click(at, hit); return; }
     }
@@ -534,7 +561,7 @@ export class Build {
     this.ui.app.choose(p.t); this.ui.category(PARTS[p.t].cat, true); this.ui.say(`Picked up ${PARTS[p.t].name}`);
     return 'done';
   }
-  buzz() { try { navigator.vibrate?.(12); } catch { /* not allowed here */ } }
+  buzz(ms = 12) { try { navigator.vibrate?.(ms); } catch { /* not allowed here */ } }
   // turned: the pointer only moved to turn or slide the view, so what was set with the arrows stays.
   hover(at, turned = false) {
     this.mouse = at; if (turned && this.pin) this.pin = at;

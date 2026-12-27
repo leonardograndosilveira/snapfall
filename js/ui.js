@@ -37,6 +37,13 @@ const PICK_TOOLS = [
 // With a group in the hand a finger has no arrow keys, so six of these make room for steps of one stud.
 const STEPS = { box: ['left', 'Left', 'One stud to the left', -1, 0, 0], joined: ['right', 'Right', 'One stud to the right', 1, 0, 0], same: ['far', 'Back', 'One stud away from you', 0, 0, -1], all: ['near', 'Front', 'One stud towards you', 0, 0, 1], copy: ['up', 'Up', 'One plate up', 0, 1, 0], paste: ['down', 'Down', 'One plate down', 0, -1, 0] };
 const PLAY_TOOLS = [['grab', 'hand', 'Pull', 'G'], ['weight', 'weight', 'Weight', 'W'], ['cannon', 'cannon', 'Cannon', 'C'], ['quake', 'quake', 'Quake', 'Q'], ['drop', 'drop', 'Drop', 'D']];
+const PART_BADGE = {
+  tb1x3: '1×3', tb1x5: '1×5', tl1x3: '1×3', tl1x5: '1×5', tl1x7: '1×7',
+  tf3x5: '3×5', tf5x7: '5×7', ax3: '3', ax5: '5', ax7: '7',
+  tg8: '8T', tg16: '16T', tg24: '24T', bv12: '12T 90°', bv36: '36T 90°',
+  worm: '24:1', diff_open: 'OPEN', diff_torsen: 'TORSEN',
+};
+const STRIP_GROUPS = new Set(['ax3', 'tg8', 'tm']);
 
 export class UI {
   constructor(app) {
@@ -55,6 +62,12 @@ export class UI {
     $('sound').onclick = () => a.toggleSound(); $('frame').onclick = () => a.frameAll();
     $('menu').onclick = () => { if (a.mode === 'build' && a.build.held?.kind === 'move' && a.build.ok) a.build.land(); this.sheet('builds'); };      // what is saved is what is shown
     $('colors').append(...COLORS.map((c, i) => el('button', { title: c.name, 'aria-label': c.name, on: { click: () => a.setColor(i) } }, this.swatch(c.hex))));
+    $('colorPop').append(...COLORS.map((c, i) => el('button', { 'aria-label': c.name, title: c.name, on: { click: () => { a.setColor(i); this.toggleColorPop(false); } } }, this.swatch(c.hex), el('span', { text: c.name }))));
+    $('colorBtn').onclick = e => { e.stopPropagation(); this.toggleColorPop(); };
+    addEventListener('pointerdown', e => {
+      const pop = $('colorPop');
+      if (!pop.hidden && !pop.contains(e.target) && !e.target.closest('#colorBtn')) this.toggleColorPop(false);
+    }, true);
     $('tabs').append(...CATEGORIES.map(c => el('button', { role: 'tab', text: c.name, on: { click: () => this.category(c.id) } })));
     $('opts').append(...this.optRows());
     this.picker(); this.tools(); this.sync(); this.holdPlace();
@@ -123,16 +136,26 @@ export class UI {
     box.addEventListener('pointerdown', e => { clearTimeout(timer); if (e.target.closest('[data-act=place]') && b.ok) more(1, 460); });
     for (const e of ['pointerup', 'pointercancel']) addEventListener(e, () => { if (timer || this.row) stop(false); }, true);
   }
+  toggleColorPop(force = undefined) {
+    const pop = $('colorPop'), btn = $('colorBtn');
+    const open = force !== undefined ? !!force : pop.hidden;
+    pop.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    if (open) audio.tick();
+  }
   // Make every control show the present state.
   sync() {
     const a = this.app, s = this.state, app = $('app');
     app.dataset.mode = a.mode; app.dataset.tool = s.tool;
+    if (a.mode !== 'build') this.toggleColorPop(false);
     $('undo').disabled = !a.editor.past.length; $('redo').disabled = !a.editor.future.length;
     const want = a.mode === 'play' ? 'grab,weight,cannon,quake,drop' : 'build,select,paint,delete' + (a.editor.parts.some(p => PARTS[p.t].motor) ? ',motors' : '');
     if (this.toolList !== want) this.tools();
     for (const b of $('tools').querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === (a.mode === 'play' ? s.play : s.tool)));
     $('base')?.setAttribute('aria-pressed', String(a.editor.base));
     [...$('colors').children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === s.color)));
+    [...$('colorPop').children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === s.color)));
+    const cb = $('colorBtn'); cb.querySelector('i').style.background = COLORS[s.color].hex; cb.setAttribute('aria-label', `Colour: ${COLORS[s.color].name}`); cb.title = `Colour: ${COLORS[s.color].name}`;
     $('title').textContent = a.name || 'Snapfall';
     $('go').querySelector('span').textContent = a.mode === 'build' ? 'Play' : 'Build'; setIcon($('go'), a.mode === 'build' ? 'play' : 'back');
     $('go').title = a.mode === 'build' ? 'Play (space)' : 'Back to building (Esc)';
@@ -170,17 +193,24 @@ export class UI {
   // -------------------------------------------------------------- parts tray
   category(id, pick = false) {
     this.state.cat = id;
-    [...$('tabs').children].forEach((b, i) => { const on = CATEGORIES[i].id === id; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
+    [...$('tabs').children].forEach((b, i) => {
+      const on = CATEGORIES[i].id === id;
+      b.setAttribute('aria-selected', String(on));
+      b.tabIndex = on ? 0 : -1;
+      if (on) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
     const box = $('strip'); box.replaceChildren(); box.scrollLeft = 0;
     for (const P of Object.values(PARTS)) if (P.cat === id) {
+      if (id === 'technic' && STRIP_GROUPS.has(P.type)) box.append(el('span', { class: 'strip-sep', 'aria-hidden': 'true' }));
       const c = el('canvas', { width: 148, height: 100 });
-      const b = el('button', { 'aria-pressed': String(this.state.part === P.type), 'data-part': P.type, title: `${P.name}, ${P.mass.toFixed(1)} g`, on: { click: () => this.app.choose(P.type) } }, c, el('span', { text: P.name }));
+      const badge = PART_BADGE[P.type] ? el('em', { class: 'badge' + (P.type.startsWith('diff_') ? ' accent' : ''), text: PART_BADGE[P.type] }) : null;
+      const b = el('button', { 'aria-pressed': String(this.state.part === P.type), 'data-part': P.type, title: `${P.name}, ${P.mass.toFixed(1)} g`, on: { click: () => this.app.choose(P.type) } }, badge, c, el('span', { text: P.name }));
       this.dragOut(b, P.type); box.append(b);
     }
     this.paintStrip(); if (pick) this.reveal();
   }
-  paintStrip() { for (const b of $('strip').children) this.app.thumb([{ t: b.dataset.part, x: 0, y: 0, z: 0, r: 0, c: this.state.color }], b.querySelector('canvas'), 148, 100, 0.55, 0.52, 0.2); }
-  reveal() { for (const b of $('strip').children) { const on = b.dataset.part === this.state.part; b.setAttribute('aria-pressed', String(on)); if (on) b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } }
+  paintStrip() { for (const b of $('strip').children) if (b.dataset.part) this.app.thumb([{ t: b.dataset.part, x: 0, y: 0, z: 0, r: 0, c: this.state.color }], b.querySelector('canvas'), 148, 100, 0.55, 0.52, 0.2); }
+  reveal() { for (const b of $('strip').children) { if (!b.dataset.part) continue; const on = b.dataset.part === this.state.part; b.setAttribute('aria-pressed', String(on)); if (on) b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } }
   // Pull a part straight out of the tray and onto the table.
   dragOut(b, type) {
     let from = null, out = false;
@@ -196,6 +226,25 @@ export class UI {
   }
 
   // ----------------------------------------- the strip of options for a tool
+  snapPill(s) {
+    if (!s) return null;
+    const ok = s.fits && s.held;
+    if (!ok) {
+      const msg = s.fits ? 'Needs studs or hole' : (this.touch ? 'Blocked — tap ↺ or ▲' : 'Blocked — press R to rotate');
+      return el('div', { class: 'snap-pill bad', text: `✕ ${msg}` });
+    }
+    const sn = s.snap;
+    if (sn?.meshes?.length) {
+      const m = sn.meshes[0];
+      const lbl = m.kind === 'worm' ? `Worm ${m.ratio}` : m.kind === 'bevel' ? `90° Bevel ${m.ratio}` : `Meshes ${m.ratio}`;
+      return el('div', { class: 'snap-pill mesh' }, icon('gear'), el('span', { text: lbl }));
+    }
+    if (sn?.bearings > 0) return el('div', { class: 'snap-pill ok', text: '◎ Free bearing' });
+    if (sn?.locks > 0) return el('div', { class: 'snap-pill ok', text: sn.lockKind === 'axle' ? '⬡ Locks to axle' : '⬡ Pinned' });
+    if (sn?.studs > 0) return el('div', { class: 'snap-pill ok', text: `● ${plural(sn.studs, 'stud')}` });
+    if (sn?.onTable) return el('div', { class: 'snap-pill ok', text: '● On table' });
+    return null;
+  }
   context() {
     const a = this.app, s = this.state, box = $('context'), b = a.build, out = [];
     if (!b || !this.picks) return;
@@ -209,10 +258,19 @@ export class UI {
         const p = big(ok ? 'ok' : 'no', ok ? 'check' : 'close', ok ? 'Place' : b.spot?.fits ? 'Not held' : 'Blocked', () => { if (!this.rowed) b.commit(); }, ok ? 'Place. Hold to lay a row' : null);
         p.dataset.act = 'place'; return [big('square', 'rotate', '', () => b.rotate(), 'Rotate'), p];
       };
+      const placeCapsule = () => {
+        const down = el('button', { class: 'cap-btn', 'aria-label': 'One plate down', title: 'Down', disabled: (b.spot?.list[0]?.y ?? 0) <= 0, on: { click: () => { b.shift(0, -1, 0); audio.tick(); } } }, icon('down'));
+        const up = el('button', { class: 'cap-btn', 'aria-label': 'One plate up', title: 'Up', on: { click: () => { b.shift(0, 1, 0); audio.tick(); } } }, icon('up'));
+        const rot = el('button', { class: 'cap-btn', 'aria-label': 'Rotate', title: 'Rotate', on: { click: () => b.rotate() } }, icon('rotate'));
+        const go = el('button', { class: 'cap-go ' + (ok ? 'ok' : 'no'), 'data-act': 'place', 'aria-label': ok ? 'Place. Hold to lay a row' : 'Blocked', on: { click: () => { if (!this.rowed) b.commit(); } } }, icon(ok ? 'check' : 'close'), el('span', { text: ok ? 'Place' : b.spot?.fits ? 'Not held' : 'Blocked' }));
+        return el('div', { class: 'place-capsule' }, rot, down, up, go);
+      };
       if (t === 'build') {
+        const pill = b.spot ? this.snapPill(b.spot) : null;
+        if (pill) out.push(pill);
         if (PARTS[s.part].motor) out.push(this.motorCard(s.motor.rpm ?? PARTS[s.part].rpm, s.motor.dir, (rpm, dir) => { s.motor = { rpm, dir }; b.takeNew(); b.refresh(); a.keep(); }));
-        if (this.touch) { if (b.spot) out.push(...place()); else out.push(hint('Tap where the piece should go')); }
-        else out.push(hint('Click to place, R to rotate, drag to look around'));
+        if (this.touch) { if (b.spot) out.push(placeCapsule()); else if (!b.placedAny) out.push(hint('Tap where the piece should go')); }
+        else if (!b.spot && !b.placedAny) out.push(hint('Click to place · R to rotate · drag to orbit'));
       } else if (t === 'motors') {
         const p = s.tuned && a.editor.get(s.tuned);
         if (p) out.push(this.motorCard(p.p?.rpm ?? PARTS[p.t].rpm, p.p?.dir ?? 1, (rpm, dir, done) => { if (done) a.editor.tune(p.id, { rpm, dir }); }));
@@ -225,7 +283,7 @@ export class UI {
       }
     } else {
       const t = s.play;
-      if (t === 'grab') out.push(hint('Drag any part to pull it'));
+      if (t === 'grab') out.push(hint('Drag any part to pull or brake it'));
       if (t === 'weight') {
         out.push(el('div', { class: 'card' }, this.seg(WEIGHTS.map(w => [w, `${w} g`]), s.weight, v => { s.weight = v; a.keep(); this.context(); }, 'Weight')));
         out.push(el('div', { class: 'card' }, this.seg([[0, 'Set down'], [10, 'Drop 10 cm']], s.dropHeight, v => { s.dropHeight = v; a.keep(); this.context(); }, 'How')));
@@ -264,6 +322,25 @@ export class UI {
       this.pct = pct; const d = el('i', { class: 'dot' }); d.style.background = seams.color(st.worst, (this._c ||= this.app.newColor())).getStyle();
       m.replaceChildren(d, 'Stress ', el('b', { text: pct + '%' }));
     }
+  }
+  diffHud(rows) {
+    const box = $('diffHud');
+    if (!rows || !rows.length) { if (!box.hidden) { box.hidden = true; box.replaceChildren(); this.app.fit?.(); } return; }
+    const wasHidden = box.hidden;
+    box.hidden = false;
+    const scale = 130;
+    const cards = rows.map(d => {
+      const name = d.kind === 'torsen' ? 'Torsen' : 'Open';
+      const bar = v => { const b = el('b'); b.style.width = `${Math.min(100, Math.round(v / scale * 100))}%`; return el('i', { class: 'dbar' }, b); };
+      return el('div', { class: 'diff-card ' + d.kind },
+        el('em', { text: name }),
+        el('span', { class: 'dr' }, 'L ', el('strong', { text: String(d.l) }), bar(d.l)),
+        el('span', { class: 'dr' }, 'R ', el('strong', { text: String(d.r) }), bar(d.r)),
+        el('small', { text: 'rpm' })
+      );
+    });
+    box.replaceChildren(...cards);
+    if (wasHidden) this.app.fit?.();
   }
   tag(text, x, y, color) {
     const t = $('tag'); if (text === null) { t.hidden = true; return; }
@@ -350,6 +427,7 @@ export class UI {
     const a = this.app, s = this.state;
     const tog = (label, on, fn) => { const b = el('button', { class: 'toggle', role: 'switch', 'aria-checked': String(on), on: { click: () => { on = !on; b.setAttribute('aria-checked', String(on)); fn(on); } } }, el('i'), el('span', { text: label })); return b; };
     body.append(tog('Sound', s.sound, () => a.toggleSound()), tog('Baseplate: bottom bricks lock to the table', a.editor.base, () => a.toggleBase()));
+    body.append(el('h3', { text: 'Appearance' }), this.seg([['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], a.themeChoice || 'auto', v => { a.setThemeChoice(v); this.sheet('settings'); }, 'Theme'));
     const b = a.editor, m = buildMass(b.parts), x = b.bounds();
     body.append(el('h3', { text: 'This build' }), el('p', { class: 'note', text: b.parts.length ? `${plural(b.parts.length, 'part')}, ${m.toFixed(1)} g, ${((x.x1 - x.x0) * 0.8).toFixed(1)} × ${((x.z1 - x.z0) * 0.8).toFixed(1)} cm, ${(x.y1 * 0.8).toFixed(1)} cm tall` : 'The table is empty.' }));
     if (window.claude) body.append(el('h3', { text: 'Share the game' }), document.createElement('claude-share'));

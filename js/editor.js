@@ -169,13 +169,101 @@ export class Editor {
     c.elements.forEach((e, i) => { if (ids.has(this.parts[e.part].id) && !firm.has(top(i))) loose.add(e.part); });
     return loose.size;
   }
+  // Analyze how a valid candidate placement connects to existing parts.
+  analyzeSnap(list, skip = null) {
+    const { studs, sockets, holes, rods, rest } = this.lookup(skip);
+    let studCount = 0, onTable = false, locks = 0, bearings = 0, lockKind = '';
+    const meshes = [];
+    const seenMesh = new Set();
+    const fmtRatio = (a, b) => {
+      const hi = Math.max(a, b), lo = Math.max(1, Math.min(a, b)), r = hi / lo;
+      const s = Math.abs(r - Math.round(r)) < 0.05 ? String(Math.round(r)) : r.toFixed(1);
+      return a >= b ? `${s}:1` : `1:${s}`;
+    };
+    for (const p of list) {
+      if (p.y === 0) onTable = true;
+      const o = oriented(p.t, p.r), oy = p.y * PLATE;
+      for (const e of o.elements) {
+        for (const s of e.sockets) if (studs.has(cellKey(s[0] + p.x, s[1] + p.y, s[2] + p.z))) studCount++;
+        for (const s of e.studs) if (sockets.has(cellKey(s[0] + p.x, s[1] + p.y, s[2] + p.z))) studCount++;
+        for (const h of e.holes) {
+          const k = cellKey(h.pos[0] + p.x, h.pos[1] + p.y, h.pos[2] + p.z) + '|' + h.axis;
+          const rk = rods.get(k);
+          if (!rk) continue;
+          if (h.kind === 'axle' && (rk.has('axle') || rk.has('hub'))) { locks++; lockKind = 'axle'; }
+          else if (h.kind === 'pin' && rk.has('pin')) { locks++; if (!lockKind) lockKind = 'pin'; }
+          else if (h.kind === 'pin' && (rk.has('axle') || rk.has('hub'))) bearings++;
+        }
+        for (const rd of e.rods) {
+          const k = cellKey(rd.pos[0] + p.x, rd.pos[1] + p.y, rd.pos[2] + p.z) + '|' + rd.axis;
+          const hk = holes.get(k);
+          if (hk) {
+            if (rd.kind === 'pin' && hk.has('pin')) { locks++; if (!lockKind) lockKind = 'pin'; }
+            else if ((rd.kind === 'axle' || rd.kind === 'hub') && hk.has('axle')) { locks++; lockKind = 'axle'; }
+            else if ((rd.kind === 'axle' || rd.kind === 'hub') && hk.has('pin')) bearings++;
+          }
+          const rk = rods.get(k);
+          if (rk && ((rd.kind === 'hub' && rk.has('axle')) || (rd.kind === 'axle' && rk.has('hub')))) { locks++; lockKind = 'axle'; }
+        }
+        if (e.gear) {
+          const g = e.gear, gc = [g.c[0] + p.x, g.c[1] + oy, g.c[2] + p.z];
+          for (const q of rest) {
+            const Q = oriented(q.t, q.r);
+            for (const f of Q.elements) {
+              if (!f.gear) continue;
+              const h = f.gear, hc = [h.c[0] + q.x, h.c[1] + q.y * PLATE, h.c[2] + q.z];
+              const dd = Math.abs(g.axis[0] * h.axis[0] + g.axis[1] * h.axis[1] + g.axis[2] * h.axis[2]);
+              const d = [hc[0] - gc[0], hc[1] - gc[1], hc[2] - gc[2]];
+              if (g.kind === 'spur' && h.kind === 'spur' && dd > 0.99) {
+                const ax = Math.abs(d[0] * g.axis[0] + d[1] * g.axis[1] + d[2] * g.axis[2]);
+                const perp = Math.hypot(d[0] - ax * g.axis[0], d[1] - ax * g.axis[1], d[2] - ax * g.axis[2]);
+                if (ax < 0.35 && Math.abs(perp - (g.r + h.r)) < 0.08) {
+                  const key = `s${q.id},${Math.round(gc[0]*2)},${Math.round(gc[1]*2)},${Math.round(gc[2]*2)}`;
+                  if (seenMesh.has(key)) continue; seenMesh.add(key);
+                  const t = g.r / (g.r + h.r);
+                  meshes.push({ kind: 'spur', p: [gc[0] + d[0] * t, gc[1] + d[1] * t, gc[2] + d[2] * t], axis: g.axis, aTeeth: g.teeth, bTeeth: h.teeth, ratio: fmtRatio(h.teeth, g.teeth) });
+                }
+              } else if (g.kind === 'bevel' && h.kind === 'bevel' && dd < 0.05) {
+                const pa = [gc[0] + g.axis[0] * (g.faceOff + h.r), gc[1] + g.axis[1] * (g.faceOff + h.r), gc[2] + g.axis[2] * (g.faceOff + h.r)];
+                const pb = [hc[0] + h.axis[0] * (h.faceOff + g.r), hc[1] + h.axis[1] * (h.faceOff + g.r), hc[2] + h.axis[2] * (h.faceOff + g.r)];
+                if (Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]) < 0.15) {
+                  const key = `b${q.id},${Math.round(gc[0]*2)},${Math.round(gc[1]*2)},${Math.round(gc[2]*2)}`;
+                  if (seenMesh.has(key)) continue; seenMesh.add(key);
+                  const mp = [(gc[0] + g.axis[0] * g.faceOff - h.axis[0] * g.r + hc[0] + h.axis[0] * h.faceOff - g.axis[0] * h.r) * 0.5,
+                    (gc[1] + g.axis[1] * g.faceOff - h.axis[1] * g.r + hc[1] + h.axis[1] * h.faceOff - g.axis[1] * h.r) * 0.5,
+                    (gc[2] + g.axis[2] * g.faceOff - h.axis[2] * g.r + hc[2] + h.axis[2] * h.faceOff - g.axis[2] * h.r) * 0.5];
+                  meshes.push({ kind: 'bevel', p: mp, axis: g.axis, aTeeth: g.teeth, bTeeth: h.teeth, ratio: fmtRatio(h.teeth, g.teeth) });
+                }
+              } else if (((g.kind === 'worm' && h.kind === 'spur') || (g.kind === 'spur' && h.kind === 'worm')) && dd < 0.05) {
+                const w = g.kind === 'worm' ? g : h, sp = g.kind === 'worm' ? h : g;
+                const dw = g.kind === 'worm' ? d : [-d[0], -d[1], -d[2]];
+                const alongW = dw[0] * w.axis[0] + dw[1] * w.axis[1] + dw[2] * w.axis[2];
+                const alongS = dw[0] * sp.axis[0] + dw[1] * sp.axis[1] + dw[2] * sp.axis[2];
+                const ux = dw[0] - alongW * w.axis[0] - alongS * sp.axis[0], uy = dw[1] - alongW * w.axis[1] - alongS * sp.axis[1], uz = dw[2] - alongW * w.axis[2] - alongS * sp.axis[2];
+                const sep = Math.hypot(ux, uy, uz);
+                if (Math.abs(alongW) <= w.len + 0.15 && Math.abs(alongS) < 0.35 && Math.abs(sep - (w.r + sp.r)) < 0.12) {
+                  const key = `w${q.id},${Math.round(gc[0]*2)},${Math.round(gc[1]*2)},${Math.round(gc[2]*2)}`;
+                  if (seenMesh.has(key)) continue; seenMesh.add(key);
+                  const spC = g.kind === 'worm' ? hc : gc;
+                  const inv = 1 / (sep || 1);
+                  meshes.push({ kind: 'worm', p: [spC[0] - ux * inv * sp.r, spC[1] - uy * inv * sp.r, spC[2] - uz * inv * sp.r], axis: sp.axis, aTeeth: w.teeth, bTeeth: sp.teeth, ratio: `${sp.teeth}:1` });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    return { studs: studCount, onTable, locks, lockKind, bearings, meshes };
+  }
   // Where a held set of parts lands for a pick. `list` has its lowest corner at
   // 0,0,0; grip = the point of the footprint that follows the pointer.
-  place(list, hit, skip = null, grip = null) {
+  place(list, hit, skip = null, grip = null, allowAutoRot = true) {
     if (!hit) return null;
+    const origR = list[0].r;
     const s = this.spotFor(list, hit, skip, grip), b = extent(list), gear = list.length === 1 && PARTS[list[0].t].gear;
     const tech = list.length === 1 && oriented(list[0].t, list[0].r).elements.some(e => e.holes.length || e.rods.length);
-    if (!gear && !tech && s.fits && s.held) return s;
+    if (!gear && !tech && s.fits && s.held) return { ...s, snap: this.analyzeSnap(s.list, skip) };
     const { holes, rods } = this.lookup(skip);
     const hasPortSnap = p => oriented(p.t, p.r).elements.some(e =>
       e.holes.some(h => rods.has(cellKey(h.pos[0] + p.x, h.pos[1] + p.y, h.pos[2] + p.z) + '|' + h.axis)) ||
@@ -184,23 +272,46 @@ export class Editor {
         return holes.has(k) || (rods.get(k) && ((rd.kind === 'hub' && rods.get(k).has('axle')) || (rd.kind === 'axle' && rods.get(k).has('hub'))));
       })
     );
-    const gx = grip ? grip[0] : b.w / 2, gz = grip ? grip[1] : b.d / 2, x0 = Math.min(...s.list.map(p => p.x)), z0 = Math.min(...s.list.map(p => p.z));
-    const far = (x, z, dy = 0) => Math.hypot(x + gx - hit.p[0], z + gz - hit.p[2]) + Math.abs(dy) * 0.15;
-    let best = s.fits && s.held ? s : null;
-    let score = best ? (tech && hasPortSnap(s.list[0]) ? 2 : 0) + (gear && this.meshes(s.list[0], skip) ? 1 : 0) : -1;
-    let least = best ? far(x0, z0, 0) : Infinity;
-    const rx = b.w >= 4 && !gear ? 2 : 1, rz = b.d >= 4 && !gear ? 2 : 1;
-    const dys = tech ? [0, -1, 1, -2, 2, -3, 3] : [0];
-    for (const dy of dys) for (let dx = -rx; dx <= rx; dx++) for (let dz = -rz; dz <= rz; dz++) {
-      if ((!dx && !dz && !dy) || (dx && dz && !gear && !tech)) continue;
-      const l = s.list.map(p => ({ ...p, x: p.x + dx, y: p.y + dy, z: p.z + dz })), t = this.test(l, skip);
-      if (!t.fits || !t.held) continue;
-      const sc = (tech && hasPortSnap(l[0]) ? 2 : 0) + (gear && this.meshes(l[0], skip) ? 1 : 0);
-      const f = far(x0 + dx, z0 + dz, dy);
-      if (best && (sc < score || (sc === score && f >= least))) continue;
-      best = { list: l, ...t }; score = sc; least = f;
+    const searchForRot = (candList, rotGrip) => {
+      const sb = this.spotFor(candList, hit, skip, rotGrip), cb = extent(candList);
+      const gx = rotGrip ? rotGrip[0] : cb.w / 2, gz = rotGrip ? rotGrip[1] : cb.d / 2;
+      const x0 = Math.min(...sb.list.map(p => p.x)), z0 = Math.min(...sb.list.map(p => p.z));
+      const far = (x, z, dy = 0) => Math.hypot(x + gx - hit.p[0], z + gz - hit.p[2]) + Math.abs(dy) * 0.15;
+      const scOf = p => (tech && hasPortSnap(p) ? 2 : 0) + (gear && this.meshes(p, skip) ? 1 : 0);
+      let best = sb.fits && sb.held ? sb : null;
+      let score = best ? scOf(sb.list[0]) : -1;
+      let least = best ? far(x0, z0, 0) : Infinity;
+      const rx = cb.w >= 4 && !gear ? 2 : 1, rz = cb.d >= 4 && !gear ? 2 : 1;
+      const dys = tech ? [0, -1, 1, -2, 2, -3, 3] : [0];
+      for (const dy of dys) for (let dx = -rx; dx <= rx; dx++) for (let dz = -rz; dz <= rz; dz++) {
+        if ((!dx && !dz && !dy) || (dx && dz && !gear && !tech)) continue;
+        const l = sb.list.map(p => ({ ...p, x: p.x + dx, y: p.y + dy, z: p.z + dz })), t = this.test(l, skip);
+        if (!t.fits || !t.held) continue;
+        const sc = scOf(l[0]), f = far(x0 + dx, z0 + dz, dy);
+        if (best && (sc < score || (sc === score && f >= least))) continue;
+        best = { list: l, ...t }; score = sc; least = f;
+      }
+      return { best, score, least, fallback: sb };
+    };
+    const first = searchForRot(list, grip);
+    let chosen = first.best, chosenScore = first.score, chosenLeast = first.least;
+    // Magnetic Snap-Orient: if a single Technic part didn't port-snap or mesh at the user's current rotation, try the other 3 quarter turns.
+    if (allowAutoRot && list.length === 1 && (tech || gear) && chosenScore < 1) {
+      for (let k = 1; k < 4; k++) {
+        const nr = (origR + k) & 3;
+        const [nw, nd] = footprint(list[0].t, nr);
+        if (nw === b.w && nd === b.d && !gear && !tech) continue;
+        const alt = searchForRot([{ ...list[0], r: nr }], null);
+        if (!alt.best) continue;
+        if (alt.score > chosenScore || (alt.score === chosenScore && !chosen)) {
+          chosen = alt.best; chosenScore = alt.score; chosenLeast = alt.least;
+          if (chosenScore >= 2) break;
+        }
+      }
     }
-    return best || s;
+    const out = chosen || first.fallback;
+    if (out.fits && out.held) out.snap = this.analyzeSnap(out.list, skip);
+    return out;
   }
   meshes(p, skip) {
     const o = oriented(p.t, p.r), gears = o.elements.filter(e => e.gear).map(e => e.gear);

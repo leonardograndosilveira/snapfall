@@ -61,6 +61,10 @@
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M4 20.5h16M12 16V4M7 8.8 12 4l5 4.8"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M4 20.5h16M12 4v12M7 11.2l5 4.8 5-4.8"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M10.5 6.5 5 12l5.5 5.5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m7 9.5 5 5 5-5"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3 7 7M17 17l1.7 1.7M18.7 5.3 17 7M7 17l-1.7 1.7"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.4 6.4 0 0 0 10.5 10.5z"/></symbol>
   </defs>
 </svg>
 
@@ -75,7 +79,7 @@
 
 <div id="app" data-mode="build" hidden>
   <header id="top">
-    <button id="menu" class="brand" aria-haspopup="dialog" title="Menu: save, examples, help" aria-label="Menu: save, examples, help"><svg class="bars"><use href="#i-menu"/></svg><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path fill="#1557d6" d="M3 21h17v8H3z"/><path fill="#1557d6" d="M5 19h5v2H5zM13 19h5v2h-5z"/><path fill="#ffc20a" d="m9.5 9.7 16.4-4.5 2.1 7.7-16.4 4.5z"/><path fill="#ffc20a" d="m10.9 7.3 4.8-1.3.5 1.9-4.8 1.3zM18.6 5.2l4.8-1.3.5 1.9-4.8 1.3z"/></svg><span id="title">Snapfall</span></button>
+    <button id="menu" class="brand" aria-haspopup="dialog" title="Menu: save, examples, help" aria-label="Menu: save, examples, help"><svg class="bars"><use href="#i-menu"/></svg><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path fill="#1557d6" d="M3 21h17v8H3z"/><path fill="#1557d6" d="M5 19h5v2H5zM13 19h5v2h-5z"/><path fill="#ffc20a" d="m9.5 9.7 16.4-4.5 2.1 7.7-16.4 4.5z"/><path fill="#ffc20a" d="m10.9 7.3 4.8-1.3.5 1.9-4.8 1.3zM18.6 5.2l4.8-1.3.5 1.9-4.8 1.3z"/></svg><span id="title">Snapfall</span><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></button>
     <div class="group build-only">
       <button id="undo" class="icon" aria-label="Undo" title="Undo (Ctrl Z)"><svg><use href="#i-undo"/></svg></button>
       <button id="redo" class="icon" aria-label="Redo" title="Redo (Ctrl Y)"><svg><use href="#i-redo"/></svg></button>
@@ -93,12 +97,17 @@
   <div id="hud" class="play-only" role="status">
     <span id="hudPieces"></span><span id="hudStrain"></span>
   </div>
+  <div id="diffHud" class="play-only" hidden aria-live="off"></div>
 
   <nav id="tools" aria-label="Tools"></nav>
   <div id="context"></div>
   <section id="colors" class="build-only" aria-label="Colours"></section>
+  <div id="colorPop" class="build-only" hidden role="dialog" aria-label="Pick a colour"></div>
   <section id="tray" class="build-only" aria-label="Parts">
-    <div id="tabs" role="tablist" aria-label="Kinds of part"></div>
+    <div id="trayHead">
+      <div id="tabs" role="tablist" aria-label="Kinds of part"></div>
+      <button id="colorBtn" class="color-chip" aria-haspopup="true" aria-expanded="false" aria-label="Pick a colour" title="Pick a colour"><i></i></button>
+    </div>
     <div id="strip" role="tabpanel"></div>
   </section>
   <section id="picker" class="build-only" aria-label="Selection">
