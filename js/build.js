@@ -24,6 +24,8 @@ export class Build {
     this.laid = false;                                     // and it is a copy, which nobody chose
     this.lost = null; this.run = null; this.clip = [];
     this.red = false;                                      // what is in the way is outlined, and Swap out is on offer
+    this.hoverClash = false;                               // live red outline of blocking bricks during hover
+    this.eyedrop = false;                                  // one-shot pick part & colour mode
     try { this.placedAny = localStorage.getItem('snapfall_tip_seen') === '1'; } catch { this.placedAny = false; }
   }
   get tool() { return this.state.tool; }
@@ -37,12 +39,31 @@ export class Build {
     this.held = { kind: 'new', list: [{ t: s.part, x: 0, y: 0, z: 0, r: s.rot, c: s.color, ...(P.motor ? { p: { rpm: s.motor.rpm ?? P.rpm, dir: s.motor.dir } } : {}) }], ids: null, grip: null, stamps: [], last: this.held?.kind === 'new' ? this.held.last : null };
   }
   setTool(t) {
+    this.eyedrop = false;
     this.land(); this.state.tool = t; this.boxing = false;
     if (t !== 'select') { this.lost = null; if (this.picked.size) this.pick([]); }
     if (t === 'build') { this.takeNew(); if (this.ui.touch) this.offer(); }
-    this.over = null; this.view.glow(null); this.view.outline(null); this.stage.canvas.style.cursor = ''; this.remark(); this.refresh();
+    this.over = null; this.hoverClash = false; this.view.glow(null); this.view.outline(null); this.stage.canvas.style.cursor = ''; this.remark(); this.refresh();
   }
-  choose(part) { this.state.part = part; if (this.state.tool !== 'build') this.setTool('build'); else { this.takeNew(); if (this.ui.touch && !this.spot) this.offer(); this.refresh(); } }
+  choose(part) { this.eyedrop = false; this.state.part = part; if (this.state.tool !== 'build') this.setTool('build'); else { this.takeNew(); if (this.ui.touch && !this.spot) this.offer(); this.refresh(); } }
+  eyedropNow() {
+    if (this.mouse && !this.ui.touch) {
+      const hit = this.target(this.mouse);
+      if (hit) { this.pickSample(hit.part); return; }
+    }
+    this.eyedrop = !this.eyedrop;
+    if (this.eyedrop) { this.ghost.hide(); this.spot = null; this.stage.canvas.style.cursor = 'crosshair'; }
+    else { this.stage.canvas.style.cursor = ''; if (this.state.tool === 'build' && !this.held) this.takeNew(); }
+    audio.tick(); this.ui.sync();
+  }
+  pickSample(p) {
+    const s = this.state; this.eyedrop = false; this.stage.canvas.style.cursor = '';
+    s.rot = p.r; s.color = p.c; if (p.p) s.motor = { ...p.p };
+    this.ui.app.choose(p.t); this.ui.category(PARTS[p.t].cat, true);
+    this.ui.paintStrip(); this.ui.sync();
+    this.ui.say(`Picked ${PARTS[p.t].name} (${this.ui.colorName(p.c)})`);
+    audio.tick();
+  }
   // Put a held model back and empty the hand.
   drop() {
     this.calm(); if (this.dragging?.box) this.ui.frame(null);
@@ -59,15 +80,20 @@ export class Build {
     return false;
   }
   // The group has moved on or is down: no red outline and no Swap out any more.
-  calm() { if (!this.red) return; this.red = false; this.view.outline(null); this.stage.dirty = true; this.ui.hush('swap'); }
+  calm() {
+    if (this.hoverClash && !this.red) { this.hoverClash = false; this.view.outline(null); this.stage.dirty = true; }
+    if (!this.red) return;
+    this.red = false; this.hoverClash = false; this.view.outline(null); this.stage.dirty = true; this.ui.hush('swap');
+  }
   // Esc and the cross: one step back at a time.
   cancel() {
+    if (this.eyedrop) { this.eyedrop = false; this.stage.canvas.style.cursor = ''; audio.tick(); this.ui.sync(); return; }
     if (this.dragging?.box) { this.abort(); this.dragging = null; }
     else if (this.held && this.held.kind !== 'new') {
       const last = this.held.stamps.at(-1); this.drop(); audio.tick();
       if (last) { this.pick(last.made); this.fresh = this.laid = true; }
     } else if (this.tool === 'select') { if (this.boxing) { this.boxing = false; this.ui.context(); } else this.clear(); }
-    else if (this.spot) { this.spot = null; this.cursor = null; this.pin = null; this.ghost.hide(); this.stage.dirty = true; this.ui.context(); }
+    else if (this.spot) { this.calm(); this.spot = null; this.cursor = null; this.pin = null; this.ghost.hide(); this.stage.dirty = true; this.ui.context(); }
   }
   scope(id) { return this.state.scope === 'all' ? connectedTo(this.editor.parts, id) : new Set([id]); }
 
@@ -290,11 +316,22 @@ export class Build {
     if (h?.kind === 'copy' && !this.ui.touch && !this.cursor && !this.mouse) h.offer = s;      // the pointer is elsewhere, on the panel: a click on it will do
     if (this.ui.touch || !this.cursor) this.calm();        // one that hangs on the mouse may be on its way to the button
     if (s && s.fits && s.held && !s.snap) s.snap = this.editor.analyzeSnap(s.list, h?.ids);
+    let clashIds = null;
+    if (s && !s.fits && this.editor.onTable(s.list)) {
+      clashIds = this.editor.clashes(s.list, h?.ids);
+      s.clashes = clashIds.size;
+    } else if (s) {
+      s.clashes = 0;
+    }
+    if (!this.red) {
+      if (clashIds && clashIds.size) { this.view.outline(clashIds, '#ff3b2a', this.stage); this.hoverClash = true; }
+      else if (this.hoverClash) { this.view.outline(null); this.hoverClash = false; }
+    }
     const snapKey = s?.snap ? `${s.snap.studs},${s.snap.locks},${s.snap.bearings},${s.snap.onTable},${s.snap.meshes.map(m => m.kind + m.ratio).join()}` : '';
-    const yNow = s?.list[0]?.y;
+    const yNow = s?.list[0]?.y, rNow = s?.list[0]?.r, cNow = s?.clashes || 0;
     if (!s) this.ghost.hide(); else this.ghost.set(s.list, s.fits && s.held, s.snap);
-    if (!was !== !s || (s && was && (s.fits && s.held) !== (was.fits && was.held)) || on !== (!!s && s === h?.offer) || snapKey !== this.lastSnapKey || yNow !== this.lastSpotY) {
-      this.lastSnapKey = snapKey; this.lastSpotY = yNow;
+    if (!was !== !s || (s && was && (s.fits && s.held) !== (was.fits && was.held)) || on !== (!!s && s === h?.offer) || snapKey !== this.lastSnapKey || yNow !== this.lastSpotY || rNow !== this.lastSpotR || cNow !== this.lastSpotC) {
+      this.lastSnapKey = snapKey; this.lastSpotY = yNow; this.lastSpotR = rNow; this.lastSpotC = cNow;
       this.ui.context();
     }
   }
@@ -523,6 +560,12 @@ export class Build {
     else if (d.carry) this.drop();                         // a second finger means zoom: what this one had lifted goes back
   }
   tap(at) {
+    if (this.eyedrop) {
+      const hit = this.target(at);
+      if (hit) this.pickSample(hit.part);
+      else { this.eyedrop = false; this.stage.canvas.style.cursor = ''; this.ui.sync(); }
+      return;
+    }
     const h = this.held;
     if (!h) {
       if (this.tool === 'select') { this.click(at); return; }
@@ -556,9 +599,8 @@ export class Build {
     if (this.tool === 'select' && at.touch && !this.held && !this.dragging) { this.buzz(); return this.draw(at) && 'tool'; }
     if (this.tool !== 'build' || (at.touch && this.dragging)) return null;
     const hit = this.target(at); if (!hit) return null;
-    const p = hit.part, s = this.state; this.dragging = null; this.buzz();
-    s.rot = p.r; s.color = p.c; if (p.p) s.motor = { ...p.p };
-    this.ui.app.choose(p.t); this.ui.category(PARTS[p.t].cat, true); this.ui.say(`Picked up ${PARTS[p.t].name}`);
+    this.dragging = null; this.buzz();
+    this.pickSample(hit.part);
     return 'done';
   }
   buzz(ms = 12) { try { navigator.vibrate?.(ms); } catch { /* not allowed here */ } }
@@ -566,6 +608,15 @@ export class Build {
   hover(at, turned = false) {
     this.mouse = at; if (turned && this.pin) this.pin = at;
     if (this.pin && Math.hypot(at.x - this.pin.x, at.y - this.pin.y) < 12) return;
+    if (this.eyedrop) {
+      const hit = this.target(at), id = hit ? hit.id : null;
+      this.stage.canvas.style.cursor = hit ? 'crosshair' : 'default';
+      if (id !== this.over) {
+        this.over = id; this.stage.dirty = true;
+        this.view.outline(hit ? new Set([id]) : null, '#ffffff', this.stage);
+      }
+      return;
+    }
     if (this.held?.still) return;
     this.pin = null; this.cursor = at;
     if (this.held) { this.aim(at); return; }

@@ -33,10 +33,15 @@ export class Play {
     sim.timeScale = this.state.speed;
     this.paused = false; this.breaks = 0;
     sim.onBreak = n => { audio.crack(n); this.busy = 1; };
+    sim.onGearSkip = () => { audio.gearSkip(); };
     sim.onImpact = (f, a, b) => {
       if (f < 0.35) return;
-      const hard = (a?.rec.prop || b?.rec.prop) && f > 3;
-      audio.knock(f, hard);
+      const ma = a?.material || 'plastic', mb = b?.material || 'plastic';
+      const mat = (ma === 'brass' || mb === 'brass') ? 'brass'
+        : (ma === 'iron' || mb === 'iron') ? 'iron'
+        : (ma === 'rubber' || mb === 'rubber') ? 'rubber' : 'plastic';
+      const mass = Math.min(a?.rec?.ground ? Infinity : (a?.rec?.mass || 6), b?.rec?.ground ? Infinity : (b?.rec?.mass || 6));
+      audio.knock(f, mat, Number.isFinite(mass) ? mass : 6);
     };
     this.seams.show(sim, this.state.stress); this.view.setStress(this.state.stress);
     this.seams.update(sim); this.showHud(true);
@@ -51,6 +56,21 @@ export class Play {
   }
   reset() { const p = this.paused; this.start(); this.paused = p; this.view.layoutAgain(); this.stage.dirty = true; }
   setPaused(on) { this.paused = on; if (on) { this.release(); audio.quake(0); } }
+  stepOnce() {
+    if (!this.sim || this.lifted) return;
+    if (!this.paused) this.setPaused(true);
+    this.sim.advance(1 / 60); this.sim.relax(1 / 60);
+    this.view.follow(this.sim); this.drawProps();
+    if (this.state.stress) this.seams.update(this.sim);
+    const g = this.sim.ground; this.stage.table.position.set(g.pos.x, g.pos.y, g.pos.z);
+    this.showHud(); this.stage.dirty = true;
+  }
+  clearProps() {
+    if (!this.sim) return 0;
+    const n = this.sim.clearProps();
+    if (n) { this.drawProps(); this.stage.dirty = true; this.ui.context(); audio.tick(); }
+    return n;
+  }
   setSpeed(k) { this.state.speed = k; if (this.sim) this.sim.timeScale = k; }
   setGrip(v) { this.state.grip = v; if (this.sim) { this.sim.grip = v; this.wakeAll(); } }
   wakeAll() { for (const r of this.sim.recs) if (!r.ground && r.rb.isSleeping()) r.rb.wakeUp(); }
@@ -119,6 +139,7 @@ export class Play {
     const gap = this.state.dropHeight * CM + 0.03;
     this.makeRoom(p, s, gap);
     this.sim.addProp('weight', s, g, { x: p.x, y: p.y + s.h / 2 + gap, z: p.z });
+    this.ui.context();
     audio.tick();
   }
   // Height of the first thing straight below a point; -Infinity from inside a brick.
@@ -172,6 +193,7 @@ export class Play {
     const d = new THREE.Vector3().subVectors(to, from), time = d.length() / v;
     d.divideScalar(time); d.y += GRAVITY * time / 2;
     this.sim.addProp('ball', { r }, 57, { x: from.x, y: from.y, z: from.z }, { x: d.x, y: d.y, z: d.z });
+    this.ui.context();
     audio.cannon();
   }
   shake() { if (this.sim && !this.paused) this.sim.quake(this.state.quake, 4); }
@@ -237,7 +259,7 @@ export class Play {
     if (live) this.still = 0; else this.still = (this.still || 0) + 1;
     if (this.still < 20 || this.stage.dirty) {
       this.view.follow(sim); this.drawProps(); if (this.state.stress) this.seams.update(sim);
-      const g = sim.ground; this.stage.table.position.set(g.pos.x, 0, g.pos.z);
+      const g = sim.ground; this.stage.table.position.set(g.pos.x, g.pos.y, g.pos.z);
       live = true;
     }
     this.drawHand();
@@ -304,12 +326,10 @@ export class Play {
         const w = rec.rb.angvel();
         return Math.round(Math.abs(w.x * nx + w.y * ny + w.z * nz) * 30 / Math.PI);
       };
-      this.ui.diffHud(this.sim.diffs.map(d => ({
-        kind: d.kind,
-        l: rpmOf(d.left, d.axis),
-        r: rpmOf(d.right, d.axis),
-        c: rpmOf(d.carrier, d.axis),
-      })));
+      this.ui.diffHud(this.sim.diffs.map(d => {
+        const l = rpmOf(d.left, d.axis), r = rpmOf(d.right, d.axis), c = rpmOf(d.carrier, d.axis);
+        return { kind: d.kind, l, r, c, slip: Math.abs(l - r) };
+      }));
     } else this.ui.diffHud(null);
   }
 }

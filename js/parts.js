@@ -56,7 +56,7 @@ const grid = (w, d, y, x0 = 0, z0 = 0) => {
 const boxInertia = (m, w, h, d) => [m * (h * h + d * d) / 12, m * (w * w + d * d) / 12, m * (w * w + h * h) / 12];
 
 // A rectangular block. Origin of every part is its lowest corner.
-function block(w, d, plates, { studs = true, x = 0, y = 0, z = 0, geo } = {}) {
+function block(w, d, plates, { studs = true, x = 0, y = 0, z = 0, geo, friction } = {}) {
   const st = studs ? grid(w, d, y + plates, x, z) : [];
   const mass = shellMass(w, d, plates, st.length);
   const H = plates * PLATE;
@@ -69,7 +69,9 @@ function block(w, d, plates, { studs = true, x = 0, y = 0, z = 0, geo } = {}) {
     com: [x + w / 2, y * PLATE + H / 2, z + d / 2],
     inertia: boxInertia(mass, w, H, d),
     shapes: [{ k: 'box', c: [x + w / 2, y * PLATE + H / 2, z + d / 2], h: [w / 2, H / 2, d / 2] }],
-    friction: 0.45,
+    friction: friction ?? (studs ? 0.42 : 0.24),
+    restitution: 0.48,
+    material: 'plastic',
     geo: geo || { k: 'block', w, d, plates, studs, x, y, z },
   };
 }
@@ -103,7 +105,9 @@ function prism(w, d, plates, profile, studs, sockets, geoKind) {
     com: [w / 2, cy, cz],
     inertia: [mass * (vy + vz), mass * (vx + vz), mass * (vx + vy)],
     shapes: [{ k: 'hull', pts }],
-    friction: 0.45,
+    friction: 0.42,
+    restitution: 0.48,
+    material: 'plastic',
     geo: { k: geoKind, w, d, plates, profile },
   };
 }
@@ -176,13 +180,15 @@ function wheels(type, name, r, d, motor) {
     studs: [], sockets: [], mass,
     com: [2, axleY, cz],
     inertia: [ax, off + 0.25 * mass * wr * wr, off + 0.25 * mass * wr * wr],
-    shapes: xs.map(x => ({ k: 'cylX', c: [x, axleY, cz], r: wr, hh: hw })),
-    friction: 1.15,
+    shapes: xs.map(x => ({ k: 'cylX', c: [x, axleY, cz], r: wr, hh: hw, round: 0.08 })),
+    friction: 1.25,
+    restitution: 0.5,
+    material: 'rubber',
     geo: { k: 'wheels', r, d, hw },
   };
   def(type, 'moving', name, 4, d, h, [base, rotor], {
     motor, rpm: 150,
-    joint: { p: [2, axleY, cz], axis: [1, 0, 0], friction: 0.0004, motor, torque: 6 },
+    joint: { p: [2, axleY, cz], axis: [1, 0, 0], friction: 0.0004, offFriction: motor ? 0.002 : 0.0004, motor, torque: 6 },
   });
 }
 wheels('ws', 'Wheels, small', 1, 2, false);
@@ -192,7 +198,7 @@ wheels('dl', 'Drive axle, big', 1.8, 4, true);
 
 // A round deck that spins on a square base.
 function turntable(type, name, n, basePlates, motor) {
-  const base = block(n, n, basePlates, { studs: false });
+  const base = block(n, n, basePlates, { studs: false, friction: 0.42 });
   base.geo = { k: motor ? 'motorbase' : 'turnbase', n, plates: basePlates };
   if (motor) base.mass += 4;
   const R = n / 2 - 0.03, y0 = basePlates * PLATE;
@@ -204,12 +210,14 @@ function turntable(type, name, n, basePlates, motor) {
     com: [n / 2, y0 + 0.22, n / 2],
     inertia: [mass * R * R / 4, mass * R * R / 2, mass * R * R / 4],
     shapes: [{ k: 'cylY', c: [n / 2, y0 + 0.225, n / 2], r: R, hh: 0.175 }],
-    friction: 0.45,
+    friction: 0.42,
+    restitution: 0.38,
+    material: 'plastic',
     geo: { k: 'deck', n, y: basePlates, studs },
   };
   def(type, 'moving', name, n, n, basePlates + 1, [base, deck], {
     motor, rpm: 60,
-    joint: { p: [n / 2, y0, n / 2], axis: [0, 1, 0], friction: 0.001, motor, torque: 8 },
+    joint: { p: [n / 2, y0, n / 2], axis: [0, 1, 0], friction: 0.001, offFriction: motor ? 0.03 : 0.001, motor, torque: 8 },
   });
 }
 turntable('tt2', 'Turntable 2×2', 2, 1, false);
@@ -218,7 +226,7 @@ turntable('mo', 'Motor', 2, 3, true);
 
 // Two plates that open like a book, on an axis along the back edge.
 {
-  const base = block(2, 2, 1, { studs: false, geo: { k: 'hingebase' } });
+  const base = block(2, 2, 1, { studs: false, friction: 0.42, geo: { k: 'hingebase' } });
   const lid = block(2, 2, 1, { y: 1, geo: { k: 'hingelid' } });
   lid.sockets = [];
   lid.shapes = [{ k: 'box', c: [1, PLATE * 1.5 + 0.02, 1.1], h: [1, PLATE / 2 - 0.02, 0.9] }];
@@ -249,6 +257,8 @@ function gear(type, name, r) {
     inertia: [mass * R * R / 4, mass * R * R / 2, mass * R * R / 4],
     shapes: [{ k: 'cylY', c: [r, PLATE / 2, r], r: R, hh: PLATE / 2 }],
     friction: 0.3,
+    restitution: 0.34,
+    material: 'plastic',
     gear: { kind: 'spur', axis: [0, 1, 0], c: [r, PLATE / 2, r], r, teeth: 16 * r },
     geo: { k: 'gear', r },
   }], { gear: r });
@@ -302,7 +312,9 @@ for (const len of [3, 5, 7]) {
     com: [len / 2, H / 2, 0.5],
     inertia: boxInertia(m, len, H, 1),
     shapes: [{ k: 'box', c: [len / 2, H / 2, 0.5], h: [len / 2, H / 2, 0.5] }],
-    friction: 0.45,
+    friction: 0.42,
+    restitution: 0.38,
+    material: 'plastic',
     geo: { k: 'liftarm', len },
   }]);
 }
@@ -329,7 +341,7 @@ function tframe(type, name, w, d) {
     space, studs: [], sockets, holes, mass: m,
     com: [w / 2, H / 2, d / 2],
     inertia: boxInertia(m, w, H, d),
-    shapes, friction: 0.45,
+    shapes, friction: 0.42, restitution: 0.38, material: 'plastic',
     geo: { k: 'tframe', w, d },
   }]);
 }
@@ -347,7 +359,7 @@ for (const len of [3, 5, 7]) {
     com: [len / 2, 1.5 * PLATE, 0.5],
     inertia: cylInertia(m, 0.22, len, 'x'),
     shapes: [{ k: 'cylX', c: [len / 2, 1.5 * PLATE, 0.5], r: 0.21, hh: len / 2 - 0.04 }],
-    friction: 0.35,
+    friction: 0.34, restitution: 0.34, material: 'plastic',
     geo: { k: 'axle', len },
   }]);
 }
@@ -363,7 +375,7 @@ for (const len of [3, 5, 7]) {
     com: [0.5, 1.5 * PLATE, 1.0],
     inertia: cylInertia(m, 0.22, 1.9, 'z'),
     shapes: [{ k: 'cylZ', c: [0.5, 1.5 * PLATE, 1.0], r: 0.22, hh: 0.92 }],
-    friction: 0.4,
+    friction: 0.4, restitution: 0.34, material: 'plastic',
     geo: { k: 'tpin' },
   }]);
 }
@@ -378,7 +390,7 @@ for (const len of [3, 5, 7]) {
     mass: m, com: [0.5, cy, 0.5],
     inertia: cylInertia(m, 0.38, 0.72, 'x'),
     shapes: [{ k: 'cylX', c: [0.5, cy, 0.5], r: 0.38, hh: 0.34 }],
-    friction: 0.35,
+    friction: 0.35, restitution: 0.34, material: 'plastic',
     geo: { k: 'bush' },
   }]);
 }
@@ -394,7 +406,7 @@ function tgear(type, name, teeth, r, d, h) {
     mass: m, com: [0.5, cy, cz],
     inertia: cylInertia(m, R, 0.76, 'x'),
     shapes: [{ k: 'cylX', c: [0.5, cy, cz], r: R, hh: 0.38 }],
-    friction: 0.3,
+    friction: 0.3, restitution: 0.34, material: 'plastic',
     gear: { kind: 'spur', axis: [1, 0, 0], c: [0.5, cy, cz], r, teeth },
     geo: { k: 'tgear', teeth, r, cy, cz },
   }], { gear: r });
@@ -414,7 +426,7 @@ function bevelGear(type, name, teeth, r, d, h, faceOff = 0.5) {
     mass: m, com: [0.5, cy, cz],
     inertia: cylInertia(m, R, 0.68, 'x'),
     shapes: [{ k: 'cylX', c: [0.5, cy, cz], r: R, hh: 0.34 }],
-    friction: 0.3,
+    friction: 0.3, restitution: 0.34, material: 'plastic',
     gear: { kind: 'bevel', axis: [1, 0, 0], c: [0.5, cy, cz], r, teeth, faceOff },
     geo: { k: 'bevel', teeth, r, cy, cz },
   }], { gear: r });
@@ -432,7 +444,7 @@ bevelGear('bv36', 'Bevel gear 36T', 36, 1.5, 3, 9, 0.5);
     mass: m, com: [1.0, cy, 0.5],
     inertia: cylInertia(m, 0.44, 1.84, 'x'),
     shapes: [{ k: 'cylX', c: [1.0, cy, 0.5], r: 0.44, hh: 0.9 }],
-    friction: 0.3,
+    friction: 0.3, restitution: 0.34, material: 'plastic',
     gear: { kind: 'worm', axis: [1, 0, 0], c: [1.0, cy, 0.5], r: 0.5, teeth: 1, len: 0.85 },
     geo: { k: 'worm', cy },
   }], { gear: 0.5 });
@@ -452,12 +464,12 @@ bevelGear('bv36', 'Bevel gear 36T', 36, 1.5, 3, 9, 0.5);
     mass: m, com: [2.5, cy, 0.5],
     inertia: cylInertia(m, 0.24, 0.95, 'x'),
     shapes: [{ k: 'cylX', c: [2.5, cy, 0.5], r: 0.21, hh: 0.44 }],
-    friction: 0.35,
+    friction: 0.35, restitution: 0.34, material: 'plastic',
     geo: { k: 'tmotor_shaft', cy },
   };
   def('tm', 'technic', 'Technic motor', 3, 1, 3, [base, shaft], {
     motor: true, rpm: 120,
-    joints: [{ a: 0, b: 1, p: [2.0, cy, 0.5], axis: [1, 0, 0], friction: 0.002, motor: true, torque: 10, technic: true }],
+    joints: [{ a: 0, b: 1, p: [2.0, cy, 0.5], axis: [1, 0, 0], friction: 0.002, offFriction: 0.035, motor: true, torque: 10, technic: true }],
   });
 }
 
@@ -470,8 +482,8 @@ bevelGear('bv36', 'Bevel gear 36T', 36, 1.5, 3, 9, 0.5);
     holes: [hole(0.5, cyP, cz, 'x', 'axle')],
     mass: m, com: [0.5, cy, cz],
     inertia: cylInertia(m, r, 0.86, 'x'),
-    shapes: [{ k: 'cylX', c: [0.5, cy, cz], r, hh: 0.43 }],
-    friction: 1.15,
+    shapes: [{ k: 'cylX', c: [0.5, cy, cz], r, hh: 0.43, round: 0.08 }],
+    friction: 1.25, restitution: 0.5, material: 'rubber',
     geo: { k: 'twheel', r, cy, cz },
   }]);
 }
@@ -500,10 +512,11 @@ function differential(type, name, kind, carrierLen, bias, preload) {
       { k: 'box', c: [1.5, 1.2, cz], h: [0.5, 1.2, 0.5] },
       { k: 'box', c: [rx + 0.5, 1.2, cz], h: [0.5, 1.2, 0.5] },
     ],
-    friction: 0.45,
+    friction: 0.42, restitution: 0.38, material: 'plastic',
     geo: { k: 'diff_cradle', w, rx, cy, cz },
   };
   const carrierM = 2.6 + carrierLen * 0.65;
+  const cageX0 = 2.96, cageX1 = rx - 0.08;
   const carrier = {
     space: [
       { k: 'box', a: [2, 3, 1], b: [rx, 6, 2] },
@@ -513,8 +526,11 @@ function differential(type, name, kind, carrierLen, bias, preload) {
     mass: carrierM,
     com: [w / 2, cy, cz],
     inertia: cylInertia(carrierM, 1.25, carrierLen, 'x'),
-    shapes: [{ k: 'cylX', c: [2.5, cy, cz], r: 1.43, hh: 0.4 }],
-    friction: 0.3,
+    shapes: [
+      { k: 'cylX', c: [2.5, cy, cz], r: 1.43, hh: 0.4 },
+      ...(cageX1 > cageX0 + 0.2 ? [{ k: 'cylX', c: [(cageX0 + cageX1) / 2, cy, cz], r: kind === 'torsen' ? 0.8 : 0.76, hh: (cageX1 - cageX0) / 2 }] : []),
+    ],
+    friction: 0.3, restitution: 0.34, material: 'plastic',
     gear: { kind: 'spur', axis: [1, 0, 0], c: [2.5, cy, cz], r: 1.5, teeth: 24 },
     geo: { k: kind === 'torsen' ? 'diff_torsen_carrier' : 'diff_open_carrier', carrierLen, x0: 2, cy, cz },
   };
@@ -526,21 +542,21 @@ function differential(type, name, kind, carrierLen, bias, preload) {
     mass: outM, com: [x + 0.5, cy, cz],
     inertia: cylInertia(outM, 0.36, 0.9, 'x'),
     shapes: [{ k: 'cylX', c: [x + 0.5, cy, cz], r: 0.21, hh: 0.44 }],
-    friction: 0.35,
+    friction: 0.35, restitution: 0.34, material: 'plastic',
     geo: { k: 'diff_output', x, side, cy, cz, kind },
   });
   def(type, 'technic', name, w, d, h, [cradle, carrier, makeOut(0, -1), makeOut(w - 1, 1)], {
     gear: 1.5,
     joints: [
       { a: 0, b: 1, p: [w / 2, cy, cz], axis: [1, 0, 0], friction: 0.0004, technic: true },
-      { a: 1, b: 2, p: [1.5, cy, cz], axis: [1, 0, 0], friction: 0.0004, technic: true },
-      { a: 1, b: 3, p: [w - 1.5, cy, cz], axis: [1, 0, 0], friction: 0.0004, technic: true },
+      { a: 1, b: 2, p: [1.5, cy, cz], axis: [1, 0, 0], friction: 0.0004, technic: true, diffInternal: true },
+      { a: 1, b: 3, p: [w - 1.5, cy, cz], axis: [1, 0, 0], friction: 0.0004, technic: true, diffInternal: true },
     ],
     diff: { kind, carrier: 1, left: 2, right: 3, axis: [1, 0, 0], p: [w / 2, cy, cz], bias, preload },
   });
 }
-differential('diff_open', 'Open differential', 'open', 3, 0, 0.0005);
-differential('diff_torsen', 'Torsen differential', 'torsen', 5, 0.75, 0.008);
+differential('diff_open', 'Open differential', 'open', 3, 0, 0.0015);
+differential('diff_torsen', 'Torsen differential', 'torsen', 5, 0.65, 0.16);
 
 // ----------------------------------------------------------------- rotation
 // Quarter turn r about +Y, then shifted so the lowest corner is back at 0,0.
@@ -592,7 +608,7 @@ export function oriented(type, r) {
     lid: e.lid ? box(e.lid.a, e.lid.b) : null,
     com: pt(e.com),
     inertia: r & 1 ? [e.inertia[2], e.inertia[1], e.inertia[0]] : e.inertia,
-    mass: e.mass, friction: e.friction,
+    mass: e.mass, friction: e.friction, restitution: e.restitution ?? 0.38, material: e.material || 'plastic',
     gear: e.gear ? {
       kind: e.gear.kind || 'spur',
       axis: dir(e.gear.axis || [0, 1, 0]),
@@ -605,8 +621,8 @@ export function oriented(type, r) {
     shapes: e.shapes.map(s => {
       if (s.k === 'box') return { k: 'box', c: pt(s.c), h: r & 1 ? [s.h[2], s.h[1], s.h[0]] : s.h };
       if (s.k === 'hull') return { k: 'hull', pts: s.pts.map(pt) };
-      if (s.k === 'cylY') return { k: 'cylY', c: pt(s.c), r: s.r, hh: s.hh };
-      return { k: r & 1 ? (s.k === 'cylX' ? 'cylZ' : 'cylX') : s.k, c: pt(s.c), r: s.r, hh: s.hh };
+      if (s.k === 'cylY') return { k: 'cylY', c: pt(s.c), r: s.r, hh: s.hh, round: s.round || 0 };
+      return { k: r & 1 ? (s.k === 'cylX' ? 'cylZ' : 'cylX') : s.k, c: pt(s.c), r: s.r, hh: s.hh, round: s.round || 0 };
     }),
   }));
   const [w, d] = footprint(type, r);
@@ -743,7 +759,7 @@ export function compile(parts, onBaseplate) {
     for (const e of o.elements) {
       elements.push({
         part: pi, id: p.id, type: p.t, sub: elements.length - base, color: p.c,
-        mass: e.mass, inertia: e.inertia, friction: e.friction,
+        mass: e.mass, inertia: e.inertia, friction: e.friction, restitution: e.restitution, material: e.material,
         com: [e.com[0] + p.x, e.com[1] + oy, e.com[2] + p.z],
         shapes: e.shapes.map(s => s.k === 'hull'
           ? { k: 'hull', pts: s.pts.map(q => [q[0] + p.x, q[1] + oy, q[2] + p.z]) }
@@ -756,6 +772,7 @@ export function compile(parts, onBaseplate) {
       });
       if (e.gear) gears.push({
         el: elements.length - 1,
+        type: p.t,
         kind: e.gear.kind,
         axis: e.gear.axis,
         c: [e.gear.c[0] + p.x, e.gear.c[1] + oy, e.gear.c[2] + p.z],
@@ -769,8 +786,8 @@ export function compile(parts, onBaseplate) {
     for (const j of o.joints) joints.push({
       part: pi, a: base + (j.a ?? 0), b: base + (j.b ?? 1),
       p: [j.p[0] + p.x, j.p[1] + oy, j.p[2] + p.z],
-      axis: j.axis, friction: j.friction, limits: j.limits || null,
-      motor: !!j.motor, torque: j.torque || 0, technic: !!j.technic,
+      axis: j.axis, friction: j.friction, offFriction: j.offFriction, limits: j.limits || null,
+      motor: !!j.motor, torque: j.torque || 0, technic: !!j.technic, diffInternal: !!j.diffInternal,
       rpm: j.motor ? (p.p?.rpm ?? T[p.t].rpm) * (p.p?.dir ?? 1) : 0,
     });
     if (o.diff) diffs.push({
@@ -784,6 +801,7 @@ export function compile(parts, onBaseplate) {
   const studAt = new Map();
   elements.forEach((e, i) => e.studs.forEach((s, k) => studAt.set(cellKey(s[0], s[1], s[2]), [i, k])));
   const byPair = new Map();
+  const studPairSet = new Set();
   elements.forEach((e, i) => {
     e.covered = new Uint8Array(e.studs.length);
     for (const s of e.sockets) {
@@ -795,6 +813,7 @@ export function compile(parts, onBaseplate) {
         a = hit[0];
       }
       const key = (a + 1) * 100000 + i;
+      if (a >= 0) studPairSet.add(Math.min(a, i) * 100000 + Math.max(a, i));
       let b = byPair.get(key);
       if (!b) { b = { a, b: i, y: s[1] * PLATE, pts: [] }; byPair.set(key, b); bonds.push(b); }
       b.pts.push([s[0], s[2]]);
@@ -803,14 +822,33 @@ export function compile(parts, onBaseplate) {
   for (const e of elements) e.studs.forEach((s, k) => { e.covered[k] = 0; });
   for (const b of bonds) {
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (const [x, z] of b.pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+    let sx = 0, sz = 0;
+    for (const [x, z] of b.pts) {
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+      z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+      sx += x; sz += z;
+    }
     x0 -= 0.5; x1 += 0.5; z0 -= 0.5; z1 += 0.5;
+    b.x0 = x0; b.x1 = x1; b.z0 = z0; b.z1 = z1;
     b.w = x1 - x0; b.d = z1 - z0;
-    b.p = [(x0 + x1) / 2, b.y, (z0 + z1) / 2];
+    b.boxP = [(x0 + x1) / 2, b.y, (z0 + z1) / 2];
     b.studs = b.pts.length;
-    // Lever sums: total distance of the studs from each edge of the contact patch.
+    const cx = sx / b.studs, cz = sz / b.studs;
+    b.p = [cx, b.y, cz];
+    // Exact discrete stud area moments & lever sums about each edge of the contact patch.
+    let Ixx = 0, Izz = 0, Ixz = 0, rSum = 0;
     b.lever = [0, 0, 0, 0];
-    for (const [x, z] of b.pts) { b.lever[0] += x - x0; b.lever[1] += x1 - x; b.lever[2] += z - z0; b.lever[3] += z1 - z; }
+    for (const [x, z] of b.pts) {
+      const dx = x - cx, dz = z - cz;
+      Ixx += dz * dz + 1 / 12;
+      Izz += dx * dx + 1 / 12;
+      Ixz -= dx * dz;
+      rSum += Math.hypot(dx, dz);
+      b.lever[0] += x - x0; b.lever[1] += x1 - x; b.lever[2] += z - z0; b.lever[3] += z1 - z;
+    }
+    b.Ixx = Ixx; b.Izz = Izz; b.Ixz = Ixz;
+    b.Iyy = 0.6 * (Ixx + Izz);
+    b.twistArm = b.studs === 1 ? STUD_R : rSum;
     if (b.a >= 0) for (const [x, z] of b.pts) {
       const hit = studAt.get(cellKey(x, b.y / PLATE, z));
       if (hit) elements[b.a].covered[hit[1]] = 1;
@@ -818,6 +856,8 @@ export function compile(parts, onBaseplate) {
   }
 
   // Technic connections: coaxial rod↔hole and hub↔axle pairs.
+  // A single Technic friction pin joining two otherwise unbonded parts acts as
+  // a friction pivot; two or more pins between the same two parts lock rigidly.
   const holeAt = new Map(), rodAt = new Map();
   const push = (m, k, v) => { let a = m.get(k); if (!a) { a = []; m.set(k, a); } a.push(v); };
   elements.forEach((e, i) => {
@@ -825,26 +865,74 @@ export function compile(parts, onBaseplate) {
     for (const rd of e.rods) push(rodAt, cellKey(rd.pos[0], rd.pos[1], rd.pos[2]) + '|' + rd.axis, { el: i, ...rd });
   });
   const techBonded = new Set();
-  const addTechBond = (a, b, pos) => {
+  const addTechBond = (a, b, pos, axisStr, techKind) => {
     if (a === b) return;
     const lo = Math.min(a, b), hi = Math.max(a, b), key = lo * 100000 + hi;
     if (techBonded.has(key)) return;
     techBonded.add(key);
+    const p = [pos[0], pos[1] * PLATE, pos[2]];
     bonds.push({
-      a: lo, b: hi, y: pos[1] * PLATE,
+      a: lo, b: hi, y: p[1],
       pts: [[pos[0], pos[2]]],
-      w: 1, d: 1, p: [pos[0], pos[1] * PLATE, pos[2]],
-      studs: 6, lever: [3, 3, 3, 3], technic: true,
+      w: 1, d: 1, p, boxP: p,
+      studs: techKind === 'axle' ? 3 : 4,
+      lever: [1.5, 1.5, 1.5, 1.5],
+      technic: true,
+      axis: axisVec(axisStr),
+      techKind,
     });
   };
+  const pinMatches = new Map();
+  const pinPairCounts = new Map();
+  elements.forEach((e, i) => {
+    if (!e.rods.some(rd => rd.kind === 'pin')) return;
+    const seenEl = new Set(), hits = [];
+    for (const rd of e.rods) {
+      if (rd.kind !== 'pin') continue;
+      const k = cellKey(rd.pos[0], rd.pos[1], rd.pos[2]) + '|' + rd.axis;
+      for (const h of holeAt.get(k) || []) {
+        if (h.el === i || h.kind !== 'pin' || seenEl.has(h.el)) continue;
+        seenEl.add(h.el);
+        hits.push({ el: h.el, pos: rd.pos, axis: rd.axis });
+      }
+    }
+    pinMatches.set(i, hits);
+    if (hits.length === 2) {
+      const pk = Math.min(hits[0].el, hits[1].el) * 100000 + Math.max(hits[0].el, hits[1].el);
+      pinPairCounts.set(pk, (pinPairCounts.get(pk) || 0) + 1);
+    }
+  });
   const techJointed = new Set();
   elements.forEach((e, i) => {
+    const pm = pinMatches.get(i);
+    if (pm) {
+      if (pm.length === 2) {
+        const pk = Math.min(pm[0].el, pm[1].el) * 100000 + Math.max(pm[0].el, pm[1].el);
+        if (pinPairCounts.get(pk) === 1 && !studPairSet.has(pk)) {
+          addTechBond(pm[0].el, i, pm[0].pos, pm[0].axis, 'pin');
+          const jk = Math.min(pm[1].el, i) * 100000 + Math.max(pm[1].el, i);
+          if (!techJointed.has(jk)) {
+            techJointed.add(jk);
+            joints.push({
+              part: e.part, a: i, b: pm[1].el,
+              p: [pm[1].pos[0], pm[1].pos[1] * PLATE, pm[1].pos[2]],
+              axis: axisVec(pm[1].axis), friction: 0.25, limits: null,
+              motor: false, torque: 0, rpm: 0, technic: true, frictionPin: true,
+            });
+          }
+        } else {
+          for (const h of pm) addTechBond(h.el, i, h.pos, h.axis, 'pin');
+        }
+      } else {
+        for (const h of pm) addTechBond(h.el, i, h.pos, h.axis, 'pin');
+      }
+    }
     for (const rd of e.rods) {
+      if (rd.kind === 'pin') continue;
       const k = cellKey(rd.pos[0], rd.pos[1], rd.pos[2]) + '|' + rd.axis;
       for (const h of holeAt.get(k) || []) {
         if (h.el === i) continue;
-        if (rd.kind === 'pin' && h.kind === 'pin') addTechBond(h.el, i, rd.pos);
-        else if ((rd.kind === 'axle' || rd.kind === 'hub') && h.kind === 'axle') addTechBond(h.el, i, rd.pos);
+        if ((rd.kind === 'axle' || rd.kind === 'hub') && h.kind === 'axle') addTechBond(h.el, i, rd.pos, rd.axis, 'axle');
         else if ((rd.kind === 'axle' || rd.kind === 'hub') && h.kind === 'pin') {
           const jk = Math.min(h.el, i) * 100000 + Math.max(h.el, i);
           if (!techJointed.has(jk)) {
@@ -860,7 +948,7 @@ export function compile(parts, onBaseplate) {
       }
       if (rd.kind === 'hub') {
         for (const o of rodAt.get(k) || []) {
-          if (o.el !== i && o.kind === 'axle') addTechBond(i, o.el, rd.pos);
+          if (o.el !== i && o.kind === 'axle') addTechBond(i, o.el, rd.pos, rd.axis, 'axle');
         }
       }
     }
@@ -913,19 +1001,28 @@ export function compile(parts, onBaseplate) {
   return { elements, bonds, rests, joints, gears, mesh, diffs };
 }
 
-// Turn each meshed Y-axis spur gear by a fraction of a tooth so the teeth interleave.
-// Returns Map element index -> angle about +Y (drawing only).
+// Turn each meshed spur gear (X, Y, or Z axis) by a fraction of a tooth so its
+// teeth interleave cleanly with its neighbour (drawing only).
 export function gearPhases(compiled) {
   const phase = new Map(), adj = new Map();
   for (const m of compiled.mesh) {
-    if (m.kind !== 'spur' || m.a.axis[1] < 0.5 || m.b.axis[1] < 0.5) continue;
+    if (m.kind !== 'spur') continue;
     for (const [p, q] of [[m.a, m.b], [m.b, m.a]]) {
       if (!adj.has(p.el)) adj.set(p.el, []);
       adj.get(p.el).push([p, q]);
     }
   }
-  for (const g of compiled.gears) {
-    if (g.kind !== 'spur' || g.axis[1] < 0.5) continue;
+  const basis = ax => {
+    if (Math.abs(ax[1]) > 0.5) return [[1, 0, 0], [0, 0, -Math.sign(ax[1])]];
+    const e1 = [0, 1, 0];
+    // right-handed e2 = ax x e1 matches spurGearX tooth angle (+Y toward +Z for ax=[1,0,0])
+    const e2 = [ax[1] * e1[2] - ax[2] * e1[1], ax[2] * e1[0] - ax[0] * e1[2], ax[0] * e1[1] - ax[1] * e1[0]];
+    return [e1, e2];
+  };
+  const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  // Seed from differential carriers first so pinions adjust to ring gears instead of tilting diff cages
+  const ordered = [...compiled.gears].filter(g => g.kind === 'spur').sort((a, b) => (b.type?.startsWith('diff_') ? 1 : 0) - (a.type?.startsWith('diff_') ? 1 : 0));
+  for (const g of ordered) {
     if (phase.has(g.el)) continue;
     phase.set(g.el, 0);
     const todo = [g.el];
@@ -933,12 +1030,14 @@ export function gearPhases(compiled) {
       const el = todo.pop();
       for (const [p, q] of adj.get(el) || []) {
         if (phase.has(q.el)) continue;
-        // angles measured from +x towards -z, the sense of a positive turn about +Y
-        const dir = Math.atan2(-(q.z - p.z), q.x - p.x);
-        const pitchA = 2 * Math.PI / (16 * p.r), pitchB = 2 * Math.PI / (16 * q.r);
-        const fa = ((dir - phase.get(p.el)) / pitchA) % 1;
-        // the partner sees the same teeth mirrored, half a pitch out
-        let ph = dir + Math.PI + (fa + 0.5) * pitchB;
+        const d = [q.c[0] - p.c[0], q.c[1] - p.c[1], q.c[2] - p.c[2]];
+        const [e1p, e2p] = basis(p.axis), [e1q, e2q] = basis(q.axis);
+        const dirP = Math.atan2(dot(d, e2p), dot(d, e1p));
+        const dirQ = Math.atan2(-dot(d, e2q), -dot(d, e1q));
+        const pitchA = 2 * Math.PI / (p.teeth || 16 * p.r), pitchB = 2 * Math.PI / (q.teeth || 16 * q.r);
+        const s = dot(p.axis, q.axis) >= 0 ? 1 : -1;
+        const fa = ((dirP - phase.get(p.el)) / pitchA) % 1;
+        const ph = dirQ + s * (fa + 0.5) * pitchB;
         phase.set(q.el, ph % (2 * Math.PI));
         todo.push(q.el);
       }

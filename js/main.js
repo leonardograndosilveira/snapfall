@@ -171,8 +171,9 @@ class App {
 
   play() {
     if (!this.editor.parts.length) { this.ui.say('Place a part first'); return; }
+    this.build.eyedrop = false;
     this.build.land(); this.view.glow(null); this.view.outline(null); this.canvas.style.cursor = ''; this.mode = 'play'; this.build.remark(); this.throttle = 1; this.state.speed = 1;
-    this.play_.start(); this.ui.hush(); this.ui.sync(); this.fit(); this.find(); this.stage.dirty = true;
+    this.play_.start(); this.ui.hush(); this.ui.sync(); this.measure(); this.frameAll(); this.stage.dirty = true;
   }
   edit() {
     if (this.mode !== 'play') return;
@@ -182,12 +183,32 @@ class App {
   }
   reset() { if (this.mode !== 'play') return; this.play_.reset(); this.play_.sim.setThrottle(this.throttle); this.find(); this.ui.sync(); audio.snap(4); }
   togglePause() { if (this.mode !== 'play') return; this.play_.setPaused(!this.play_.paused); this.ui.sync(); this.stage.dirty = true; }
+  stepOnce() { if (this.mode !== 'play') return; this.play_.stepOnce(); this.ui.sync(); audio.tick(); }
+  clearProps() { if (this.mode !== 'play') return; const n = this.play_.clearProps(); if (n) this.ui.say(`Cleared ${n === 1 ? '1 prop' : `${n} props`}`); }
   setPlayTool(t) { this.play_.release(); this.state.play = t; this.ui.sync(); }
   setSpeed(v) { this.play_.setSpeed(v); if (this.play_.paused) this.play_.setPaused(false); this.ui.sync(); }
-  setGrip(v) { this.play_.setGrip(v); this.keep(); }
+  setGrip(v) { this.play_.setGrip(v); this.keep(); this.ui.syncGripOnly?.(); }
   setStress(on) { this.play_.setStress(on); this.keep(); this.ui.sync(); this.fit(); }
   setThrottle(v) { this.throttle = v; this.play_.sim?.setThrottle(v); this.ui.sync(); }
   toggleSound() { this.state.sound = !this.state.sound; audio.setMuted(!this.state.sound); this.keep(); this.ui.sync(); }
+  setViewPreset(kind) {
+    const g = this.stage.rig.goal;
+    if (kind === 'zoomIn') { this.stage.rig.zoom(0.78); this.stage.dirty = true; audio.tick(); return; }
+    if (kind === 'zoomOut') { this.stage.rig.zoom(1.28); this.stage.dirty = true; audio.tick(); return; }
+    if (kind === 'iso') { g.yaw = 0.62; g.pitch = 0.48; }
+    else if (kind === 'front') { g.yaw = 0; g.pitch = 0.16; }
+    else if (kind === 'side') { g.yaw = Math.PI / 2; g.pitch = 0.16; }
+    else if (kind === 'top') { g.yaw = 0; g.pitch = 1.46; }
+    this.frameAll(); audio.tick();
+  }
+  toggleThemeQuick() {
+    const darkNow = this.stage.look === undefined ? false : document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+    const next = darkNow ? 'light' : 'dark';
+    this.setThemeChoice(next);
+    this.ui.sync();
+    this.ui.say(next === 'dark' ? 'Dark theme' : 'Light theme');
+    audio.tick();
+  }
   newColor() { return new Color(); }
 
   // ------------------------------------------------------------------- wiring
@@ -216,7 +237,9 @@ class App {
   }
   theme() {
     const t = document.documentElement.dataset.theme;
-    this.stage.setTheme(t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const isDark = t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+    this.stage.setTheme(isDark ? 'dark' : 'light');
+    this.ui?.syncThemeIcon?.(isDark);
   }
   // Measure the panels so the model sits in the open part of the screen.
   fit() {
@@ -230,7 +253,7 @@ class App {
     if (p !== this.padded) { this.padded = p; this.slid = true; this.stage.inset(top, bottom, left, right); }
   }
   key(e) {
-    if (e.key === 'Escape' && !document.getElementById('colorPop').hidden) { e.preventDefault(); this.ui.toggleColorPop(false); return; }
+    if (e.key === 'Escape' && this.ui.closePopovers?.()) { e.preventDefault(); return; }
     if (document.getElementById('sheet').open || e.altKey) return;
     const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey, on = e.target, b = this.build, playing = this.mode === 'play', walk = k.startsWith('arrow') || k.startsWith('page');
     if (on instanceof HTMLInputElement && (on.type !== 'range' || walk)) return;
@@ -241,8 +264,19 @@ class App {
       f(); return;
     }
     if (on instanceof HTMLButtonElement && (k === ' ' || k === 'enter')) return;
-    const both = { f: () => this.frameAll(), ' ': () => (playing ? this.togglePause() : this.play()) };
-    const inPlay = { s: () => this.setStress(!this.state.stress), t: () => this.reset(), escape: () => this.edit(), g: () => this.setPlayTool('grab'), w: () => this.setPlayTool('weight'), c: () => this.setPlayTool('cannon'), q: () => this.setPlayTool('quake'), d: () => this.setPlayTool('drop') };
+    const both = {
+      f: () => this.frameAll(),
+      ' ': () => (playing ? this.togglePause() : this.play()),
+      '?': () => this.ui.togglePopover('keysPop'),
+      '=': () => this.setViewPreset('zoomIn'),
+      '+': () => this.setViewPreset('zoomIn'),
+      '-': () => this.setViewPreset('zoomOut'),
+      '1': () => this.setViewPreset('iso'),
+      '2': () => this.setViewPreset('front'),
+      '3': () => this.setViewPreset('side'),
+      '4': () => this.setViewPreset('top'),
+    };
+    const inPlay = { s: () => this.setStress(!this.state.stress), t: () => this.reset(), '.': () => this.stepOnce(), escape: () => this.edit(), g: () => this.setPlayTool('grab'), w: () => this.setPlayTool('weight'), c: () => this.setPlayTool('cannon'), q: () => this.setPlayTool('quake'), d: () => this.setPlayTool('drop') };
     // Shift and an arrow lay copies for as long as they are held; letting go of Shift first does not turn that into a move
     if (walk && !playing) {
       if (!e.repeat) this.growing = e.shiftKey && b.tool === 'select' && b.held?.kind !== 'copy';
@@ -250,11 +284,12 @@ class App {
       this.grown = e.timeStamp;
     }
     const go = (x, y, z) => () => (this.growing ? b.grow(x, y, z, e.repeat) : b.shift(x, y, z)), wipe = () => { if (b.tool === 'select') b.remove(); };
-    const inBuild = { b: () => this.setTool('build'), v: () => this.setTool('select'), c: () => (b.picked.size ? b.copyNow() : this.setTool('select')), p: () => this.setTool('paint'), x: () => this.setTool('delete'), m: () => this.setTool('motors'), l: () => this.toggleBase(),
+    const inBuild = { b: () => this.setTool('build'), v: () => this.setTool('select'), c: () => (b.picked.size ? b.copyNow() : this.setTool('select')), p: () => this.setTool('paint'), x: () => this.setTool('delete'), m: () => this.setTool('motors'), l: () => this.toggleBase(), i: () => b.eyedropNow(),
+      '/': () => this.ui.focusSearch?.(),
       delete: wipe, backspace: wipe, r: () => b.rotate(), escape: () => b.cancel(), enter: () => b.commit('key'),
       arrowleft: go(-1, 0, 0), arrowright: go(1, 0, 0), arrowup: go(0, 0, -1), arrowdown: go(0, 0, 1), pageup: go(0, 1, 0), pagedown: go(0, -1, 0) };
     const f = (playing ? inPlay : inBuild)[k] || both[k]; if (!f) return;
-    e.preventDefault(); if (e.repeat && !walk) return;
+    e.preventDefault(); if (e.repeat && !walk && k !== '.' && k !== '=' && k !== '+' && k !== '-') return;
     if (!playing && b.dragging && k !== 'escape' && !(k === 'r' && b.dragging.carry)) return;
     f();
   }

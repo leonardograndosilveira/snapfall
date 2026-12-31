@@ -317,8 +317,16 @@ export class BrickView {
     for (const p of parts) PARTS[p.t].elements.forEach((e, sub) => {
       const key = p.t + '/' + sub, slot = count.get(key) || 0; count.set(key, slot + 1);
       const yGear = e.gear && e.gear.axis[1] > 0.5;
-      const ph = yGear && phases ? phases.get(this.items.length) || 0 : 0;
-      this.items.push({ key, slot, color: p.c, base: partMatrix(p, new THREE.Matrix4(), yGear ? ph || p.r * Math.PI / 2 : 0), part: p });
+      const xGear = e.gear && e.gear.kind === 'spur' && Math.abs(e.gear.axis[1]) < 0.5;
+      const ph = (yGear || xGear) && phases ? phases.get(this.items.length) || 0 : 0;
+      const base = partMatrix(p, new THREE.Matrix4(), yGear ? ph || p.r * Math.PI / 2 : 0);
+      if (xGear && ph) {
+        const c = e.gear.c;
+        base.multiply(_m.makeTranslation(c[0], c[1], c[2]))
+          .multiply(_m2.makeRotationX(ph))
+          .multiply(_m3.makeTranslation(-c[0], -c[1], -c[2]));
+      }
+      this.items.push({ key, slot, color: p.c, base, part: p });
     });
     for (const [key, n] of count) this.pool(key, n);
     for (const [key, p] of this.pools) { p.mesh.count = count.get(key) || 0; p.mesh.visible = p.mesh.count > 0; }
@@ -470,8 +478,14 @@ export class SeamView {
       const r = E[b.b].rec;
       if (!b.alive || r.gone) { this.mesh.setMatrixAt(i, _hide); this.xray.setMatrixAt(i, _hide); return; }
       if (r !== rec) { rec = r; bodyMatrix(r, a, _m2); }
-      const v = Math.min(1, b.vis), h = 0.1 + 0.12 * v;
-      _m3.makeScale(b.w + 0.05, h, b.d + 0.05).setPosition(b.p[0], b.p[1], b.p[2]).premultiply(_m2);
+      const v = Math.min(1, b.vis), pt = b.boxP || b.p;
+      if (b.technic) {
+        const s = 0.44 + 0.16 * v;
+        _m3.makeScale(s, s, s).setPosition(pt[0], pt[1], pt[2]).premultiply(_m2);
+      } else {
+        const h = 0.1 + 0.12 * v;
+        _m3.makeScale(b.w + 0.05, h, b.d + 0.05).setPosition(pt[0], pt[1], pt[2]).premultiply(_m2);
+      }
       this.mesh.setMatrixAt(i, _m3);
       if (v > 0.25) this.xray.setMatrixAt(i, _m3); else this.xray.setMatrixAt(i, _hide);
       this.color(v, _c); this.mesh.setColorAt(i, _c); this.xray.setColorAt(i, _c);

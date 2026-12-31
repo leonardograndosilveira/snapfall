@@ -45,6 +45,7 @@
     <symbol id="i-drop" viewBox="0 0 24 24"><path d="M3 21h18M7 3.5h10v5.5H7zM12 11.5V18M9.3 15.5 12 18.2l2.7-2.7"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path class="solid" d="M7 4.2v15.6L20 12z"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path class="solid" d="M6 4.5h4.3v15H6zM13.7 4.5H18v15h-4.3z"/></symbol>
+    <symbol id="i-step" viewBox="0 0 24 24"><path class="solid" d="M5.5 5.2v13.6L15 12z"/><path d="M17.5 5.5v13"/></symbol>
     <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.4-5.5M4.2 3v4.2h4.2"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5 3.5 9.5 8 14M4 9.5h10a5.5 5.5 0 0 1 0 11H9"/></symbol>
     <symbol id="i-redo" viewBox="0 0 24 24"><path d="m16 5 4.5 4.5L16 14M20 9.5H10a5.5 5.5 0 0 0 0 11h5"/></symbol>
@@ -62,9 +63,19 @@
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M4 20.5h16M12 4v12M7 11.2l5 4.8 5-4.8"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M10.5 6.5 5 12l5.5 5.5"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m7 9.5 5 5 5-5"/></symbol>
+    <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m14.5 7-5 5 5 5"/></symbol>
+    <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9.5 7 5 5-5 5"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3 7 7M17 17l1.7 1.7M18.7 5.3 17 7M7 17l-1.7 1.7"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.4 6.4 0 0 0 10.5 10.5z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15.2 15.2 4.8 4.8"/></symbol>
+    <symbol id="i-pipette" viewBox="0 0 24 24"><path d="m14.8 4.2 5 5-2.1 2.1-1.3-1.3-6.8 6.8a2.5 2.5 0 0 1-1.2.7l-3.4.9.9-3.4a2.5 2.5 0 0 1 .7-1.2l6.8-6.8-1.3-1.3zM12.7 6.3l5 5"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M12 3.5 4.5 7.8v8.4L12 20.5l7.5-4.3V7.8zM4.5 7.8 12 12l7.5-4.2M12 12v8.5"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.1-2.6 3.7"/><circle class="solid" cx="12" cy="17.2" r="0.9"/></symbol>
+    <symbol id="i-examples" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h16"/><circle class="solid" cx="9" cy="6.5" r="2.2"/><circle class="solid" cx="15.5" cy="12" r="2.2"/><circle class="solid" cx="10.5" cy="17.5" r="2.2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
   </defs>
 </svg>
 
@@ -79,19 +90,34 @@
 
 <div id="app" data-mode="build" hidden>
   <header id="top">
-    <button id="menu" class="brand" aria-haspopup="dialog" title="Menu: save, examples, help" aria-label="Menu: save, examples, help"><svg class="bars"><use href="#i-menu"/></svg><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path fill="#1557d6" d="M3 21h17v8H3z"/><path fill="#1557d6" d="M5 19h5v2H5zM13 19h5v2h-5z"/><path fill="#ffc20a" d="m9.5 9.7 16.4-4.5 2.1 7.7-16.4 4.5z"/><path fill="#ffc20a" d="m10.9 7.3 4.8-1.3.5 1.9-4.8 1.3zM18.6 5.2l4.8-1.3.5 1.9-4.8 1.3z"/></svg><span id="title">Snapfall</span><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></button>
-    <div class="group build-only">
-      <button id="undo" class="icon" aria-label="Undo" title="Undo (Ctrl Z)"><svg><use href="#i-undo"/></svg></button>
-      <button id="redo" class="icon" aria-label="Redo" title="Redo (Ctrl Y)"><svg><use href="#i-redo"/></svg></button>
+    <button type="button" id="menu" class="brand" aria-haspopup="dialog" title="Menu: save, examples, help, settings" aria-label="Menu: save, examples, help, settings"><svg class="bars" aria-hidden="true"><use href="#i-menu"/></svg><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path fill="#1557d6" d="M3 21h17v8H3z"/><path fill="#1557d6" d="M5 19h5v2H5zM13 19h5v2h-5z"/><path fill="#ffc20a" d="m9.5 9.7 16.4-4.5 2.1 7.7-16.4 4.5z"/><path fill="#ffc20a" d="m10.9 7.3 4.8-1.3.5 1.9-4.8 1.3zM18.6 5.2l4.8-1.3.5 1.9-4.8 1.3z"/></svg><span id="title">Snapfall</span><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+
+    <button type="button" id="examplesBtn" class="pill wide-only" popovertarget="examplesPop" title="Quick-switch example models" aria-label="Examples"><svg aria-hidden="true"><use href="#i-examples"/></svg><span>Examples</span><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+
+    <div class="group build-only" role="group" aria-label="History">
+      <button type="button" id="undo" class="icon" aria-label="Undo" title="Undo (Ctrl Z)"><svg aria-hidden="true"><use href="#i-undo"/></svg></button>
+      <button type="button" id="redo" class="icon" aria-label="Redo" title="Redo (Ctrl Y)"><svg aria-hidden="true"><use href="#i-redo"/></svg></button>
     </div>
+
+    <div id="buildMeta" class="meta-pill build-only wide-only" aria-live="off"></div>
+
     <span class="grow"></span>
-    <button id="frame" class="icon lone" aria-label="Show the whole model" title="Show the whole model (F)"><svg><use href="#i-frame"/></svg></button>
-    <button id="sound" class="icon lone wide-only" aria-label="Sound" aria-pressed="true" title="Sound"><svg><use href="#i-sound"/></svg></button>
-    <div class="group play-only">
-      <button id="pause" class="icon" aria-label="Pause" title="Pause (space)"><svg><use href="#i-pause"/></svg></button>
-      <button id="reset" class="text" title="Put the model back together (T)"><svg><use href="#i-reset"/></svg>Reset</button>
+
+    <div id="viewTools" class="group util-group" role="group" aria-label="View and studio controls">
+      <button type="button" id="frame" class="icon" aria-label="Frame whole model" title="Frame whole model (F)"><svg aria-hidden="true"><use href="#i-frame"/></svg></button>
+      <button type="button" id="camBtn" class="icon" popovertarget="viewPop" aria-label="Camera views and zoom" title="Camera views &amp; zoom (1–4, +/-)"><svg aria-hidden="true"><use href="#i-camera"/></svg></button>
+      <button type="button" id="sound" class="icon" aria-label="Sound" aria-pressed="true" title="Toggle sound"><svg aria-hidden="true"><use href="#i-sound"/></svg></button>
+      <button type="button" id="themeBtn" class="icon wide-only" aria-label="Switch light or dark theme" title="Switch theme"><svg aria-hidden="true"><use href="#i-moon"/></svg></button>
+      <button type="button" id="keysBtn" class="icon wide-only" popovertarget="keysPop" aria-label="Keyboard shortcuts" title="Shortcuts &amp; controls (?)"><svg aria-hidden="true"><use href="#i-help"/></svg></button>
     </div>
-    <button id="go" class="go"><svg><use href="#i-play"/></svg><span>Play</span></button>
+
+    <div class="group play-only" role="group" aria-label="Playback">
+      <button type="button" id="pause" class="icon" aria-label="Pause" title="Pause or resume (Space)"><svg aria-hidden="true"><use href="#i-pause"/></svg></button>
+      <button type="button" id="step" class="icon" aria-label="Step one frame" title="Step one frame (.)"><svg aria-hidden="true"><use href="#i-step"/></svg></button>
+      <button type="button" id="reset" class="text" title="Put the model back together (T)"><svg aria-hidden="true"><use href="#i-reset"/></svg><span>Reset</span></button>
+    </div>
+
+    <button type="button" id="go" class="go"><svg aria-hidden="true"><use href="#i-play"/></svg><span>Play</span></button>
   </header>
 
   <div id="hud" class="play-only" role="status">
@@ -99,28 +125,48 @@
   </div>
   <div id="diffHud" class="play-only" hidden aria-live="off"></div>
 
-  <nav id="tools" aria-label="Tools"></nav>
+  <nav id="tools" role="toolbar" focusgroup="toolbar wrap" aria-label="Tools"></nav>
   <div id="context"></div>
   <section id="colors" class="build-only" aria-label="Colours"></section>
-  <div id="colorPop" class="build-only" hidden role="dialog" aria-label="Pick a colour"></div>
+
   <section id="tray" class="build-only" aria-label="Parts">
     <div id="trayHead">
       <div id="tabs" role="tablist" aria-label="Kinds of part"></div>
-      <button id="colorBtn" class="color-chip" aria-haspopup="true" aria-expanded="false" aria-label="Pick a colour" title="Pick a colour"><i></i></button>
+      <div id="searchWrap" class="search-wrap">
+        <button type="button" id="searchToggle" class="search-btn" aria-label="Search parts" aria-expanded="false" title="Search parts (/)"><svg aria-hidden="true"><use href="#i-search"/></svg></button>
+        <svg class="search-ic wide-only" aria-hidden="true"><use href="#i-search"/></svg>
+        <input type="search" id="partSearch" placeholder="Find parts… (/)" aria-label="Find parts" autocomplete="off" spellcheck="false">
+        <button type="button" id="searchClear" class="search-clear" hidden aria-label="Clear search" title="Clear search"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <button type="button" id="colorBtn" class="color-chip" popovertarget="colorPop" aria-label="Pick a colour" title="Pick a colour"><i></i></button>
     </div>
-    <div id="strip" role="tabpanel"></div>
+    <div id="stripWrap" class="strip-wrap">
+      <button type="button" id="stripPrev" class="strip-nav wide-only" aria-label="Scroll parts left" hidden><svg aria-hidden="true"><use href="#i-chev-l"/></svg></button>
+      <div id="strip" role="tabpanel"></div>
+      <button type="button" id="stripNext" class="strip-nav wide-only" aria-label="Scroll parts right" hidden><svg aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+    </div>
   </section>
+
   <section id="picker" class="build-only" aria-label="Selection">
-    <div id="pickHead"><b id="pickText" role="status"></b><span id="pickMore"></span><button id="behind" hidden></button></div>
+    <div id="pickHead"><b id="pickText" role="status"></b><span id="pickMore"></span><button type="button" id="behind" hidden></button></div>
     <div id="picks"></div>
   </section>
+
   <section id="opts" class="play-only" aria-label="Physics settings"></section>
+
   <div id="frameBox" hidden></div>
   <div id="tag" hidden></div>
-  <div id="toast" role="status"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
 </div>
 
-<dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
+<!-- Native Popover Overlays (top-layer, light-dismiss, anchored via @supports) -->
+<div id="examplesPop" class="pop-card" popover="auto" aria-label="Quick example models"></div>
+<div id="viewPop" class="pop-card" popover="auto" aria-label="Camera views and controls"></div>
+<div id="keysPop" class="pop-card" popover="auto" aria-label="Keyboard shortcuts and gestures"></div>
+<div id="colorPop" class="pop-card" popover="auto" aria-label="Pick a colour"></div>
+<div id="optsPop" class="pop-card" popover="auto" aria-label="Physics tuning"></div>
+
+<dialog id="sheet" closedby="any" aria-labelledby="sheetTitle"></dialog>
 <noscript>Snapfall needs JavaScript to run.</noscript>
 <script type="module">
   // First the words above, then the engine with an honest progress bar.

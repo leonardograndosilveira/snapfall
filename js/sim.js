@@ -27,14 +27,21 @@ import { SpringNet } from './springnet.js';
 export const DT = 1 / 240;
 const SETTLE = DT / 0.03;        // steady loads are tracked over 30 ms
 const FADE = Math.exp(-DT / 0.008);
-const KICK = 1.8;                // a sudden load strains a springy structure more than the same load at rest
+const KICK = 1.75;               // sudden loading amplifies strain; unloading relaxes gently
+const UNLOAD_REBOUND = 0.1;      // mild elastic springback on sudden unloading
 const SKIN = 0.02;               // side clearance of a brick, 0.16 mm
-const MU = 0.5;
-const KNOCK = 0.05 * NEWTON * DT;                   // impulses below this carry no energy worth counting
-const GROUND_FRICTION = 0.6;
+const ANG_DAMP = 0.04;           // subtle rotational air damping, accounted for in force recovery
+const KNOCK = 0.05 * NEWTON * DT;// impulses below this carry no energy worth counting
+const MAT_FRICTION = 0.62;       // PVC cutting mat friction
+const MAT_RESTITUTION = 0.30;    // PVC cutting mat restitution
+const BASE_FRICTION = 0.46;      // hard ABS baseplate friction
+const BASE_RESTITUTION = 0.46;   // hard ABS baseplate restitution
 const CALM = 30;                 // below 24 cm/s a body on the table counts as standing on it
-const GIVE = 2e-4;               // gear teeth yield a little: 4 N slows them by 0.4 studs/s
-const DRAG = 0.1;                // rolling drag of a free wheel, N·stud per N it carries
+const GIVE = 1.2e-4;             // gear teeth yield a little under load
+const WORM_EFF = 0.45;           // forward mechanical efficiency of a self-locking ABS worm gear
+const DRAG = 0.012;              // realistic rubber tyre rolling resistance, N·stud per N carried
+const BEARING_DRAG = 0.004;      // radial-load friction of a Technic pinhole bearing
+const MOTOR_RAMP_TIME = 0.06;    // DC motor armature current rise time (60 ms soft-start)
 // Collision groups. With the baseplate on, pieces that have come clear of it
 // rest on top of its studs; pieces still sunk among the studs rest on the plate.
 const LOW = 0x0001ffff, HIGH = 0x0002ffff, FLOOR = 0x00040003, STUDS = 0x00080002;
@@ -76,7 +83,9 @@ export class Sim {
     this.grip = opts.grip ?? 1;             // N per stud
     this.unbreakable = false;
     this.time = 0; this.acc = 0; this.timeScale = 1; this.steps = 0;
-    this.onBreak = null; this.onImpact = null;
+    this.throttle = 1; this.motorRamp = 0;
+    this.onBreak = null; this.onImpact = null; this.onGearSkip = null;
+    this.lastGearSkip = -1;
     const W = this.world = new R.World({ x: 0, y: -GRAVITY, z: 0 });
     W.timestep = DT;
     const ip = W.integrationParameters;
@@ -98,7 +107,7 @@ export class Sim {
 
     const c = compile(build.parts, build.base);
     this.elements = c.elements; this.bonds = c.bonds; this.joints = c.joints; this.meshes = c.mesh; this.rests = c.rests;
-    this.diffs = (c.diffs || []).map(d => ({ ...d, err: 0 }));
+    this.diffs = (c.diffs || []).map(d => ({ ...d, err: 0, lastDiff: 0, lastBias: 0 }));
     const E = this.elements.length;
     this.load = new Float64Array(6 * E); this.prevLoad = new Float64Array(6 * E); this.steady = new Float64Array(6 * E);
     this.fresh = new Float64Array(6 * E); this.freshT = new Float64Array(6 * E); this.steadyT = new Float64Array(6 * E); this.loadT = new Float64Array(6 * E);
@@ -108,20 +117,22 @@ export class Sim {
     this.ground = new Rec(W.createRigidBody(R.RigidBodyDesc.kinematicPositionBased()));
     this.ground.ground = true;
     this.recs.push(this.ground);
+    const gFric = build.base ? BASE_FRICTION : MAT_FRICTION;
+    const gRest = build.base ? BASE_RESTITUTION : MAT_RESTITUTION;
     const gc = W.createCollider(R.ColliderDesc.cuboid(600, 20, 600).setTranslation(0, -20, 0)
-      .setFriction(GROUND_FRICTION).setRestitution(0.1).setCollisionGroups(build.base ? FLOOR : 0xffffffff), this.ground.rb);
-    this.info.set(gc.handle, { h: gc.handle, col: gc, rec: this.ground, el: -1, pairs: new Set(), c: [0, -20, 0], q: null });
+      .setFriction(gFric).setRestitution(gRest).setCollisionGroups(build.base ? FLOOR : 0xffffffff), this.ground.rb);
+    this.info.set(gc.handle, { h: gc.handle, col: gc, rec: this.ground, el: -1, pairs: new Set(), c: [0, -20, 0], q: null, friction: gFric, material: build.base ? 'plastic' : 'mat' });
     this.base = !!build.base;
     if (this.base) {
       const sc = W.createCollider(R.ColliderDesc.cuboid(HALF_FIELD, 2, HALF_FIELD).setTranslation(0, STUD_H - 2, 0)
-        .setFriction(GROUND_FRICTION).setRestitution(0.1).setCollisionGroups(STUDS), this.ground.rb);
-      this.info.set(sc.handle, { h: sc.handle, col: sc, rec: this.ground, el: -1, pairs: new Set(), c: [0, STUD_H - 2, 0], q: null });
+        .setFriction(BASE_FRICTION).setRestitution(BASE_RESTITUTION).setCollisionGroups(STUDS), this.ground.rb);
+      this.info.set(sc.handle, { h: sc.handle, col: sc, rec: this.ground, el: -1, pairs: new Set(), c: [0, STUD_H - 2, 0], q: null, friction: BASE_FRICTION, material: 'plastic' });
     }
 
     this.elements.forEach((e, i) => { e.i = i; e.rec = null; e.bonds = []; e.cols = []; e.studCols = []; e.raised = false; e.pending = e.studs.length > 0; });
     this.bonds.forEach((b, i) => {
       b.i = i; b.alive = true; b.r = b.rs = b.vis = 0;
-      b.k = b.w * b.d;
+      b.k = b.technic ? 4 : b.studs;
       if (b.a >= 0) this.elements[b.a].bonds.push(b);
       this.elements[b.b].bonds.push(b);
     });
@@ -153,7 +164,7 @@ export class Sim {
 
   dispose() { this.events.free(); this.world.free(); this.world = null; }
 
-  bodyDesc() { return R.RigidBodyDesc.dynamic().setSoftCcdPrediction(1.5).setAngularDamping(0.05); }
+  bodyDesc() { return R.RigidBodyDesc.dynamic().setSoftCcdPrediction(1.5).setAngularDamping(ANG_DAMP); }
 
   // -------------------------------------------------------------- topology
   component(start, seen) {
@@ -177,33 +188,44 @@ export class Sim {
         s.pts.forEach((p, i) => { pts[3 * i] = p[0] - Math.sign(p[0] - cx) * SKIN; pts[3 * i + 1] = p[1]; pts[3 * i + 2] = p[2] - Math.sign(p[2] - cz) * SKIN; });
         d = R.ColliderDesc.convexHull(pts);
       } else {
-        d = R.ColliderDesc.cylinder(s.hh, s.r);
+        const rnd = s.round || 0;
+        if (rnd > 0 && s.hh > rnd && s.r > rnd && R.ColliderDesc.roundCylinder) {
+          d = R.ColliderDesc.roundCylinder(s.hh - rnd, s.r - rnd, rnd);
+        } else {
+          d = R.ColliderDesc.cylinder(s.hh, s.r);
+        }
         if (s.k === 'cylX') q = { x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 };
         if (s.k === 'cylZ') q = { x: Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 };
       }
       if (q) d.setRotation(q);
       if (k === 0) {
-        // mass data come from the catalogue, not from the collider's shape
+        // mass data come from the catalogue, not from the collider's shape;
+        // permute inertia into collider-local axes with identity principal frame
+        // to avoid Rapier's multi-collider non-identity frame bug on cylX/cylZ.
         const m = [e.com[0] - c[0], e.com[1] - c[1], e.com[2] - c[2]];
         const lc = q ? rotInv(q, m) : m;
-        const qi = q ? { x: -q.x, y: -q.y, z: -q.z, w: q.w } : { x: 0, y: 0, z: 0, w: 1 };
-        d.setMassProperties(e.mass, { x: lc[0], y: lc[1], z: lc[2] }, { x: e.inertia[0], y: e.inertia[1], z: e.inertia[2] }, qi);
+        const I = s.k === 'cylX' ? { x: e.inertia[1], y: e.inertia[0], z: e.inertia[2] }
+          : s.k === 'cylZ' ? { x: e.inertia[0], y: e.inertia[2], z: e.inertia[1] }
+          : { x: e.inertia[0], y: e.inertia[1], z: e.inertia[2] };
+        d.setMassProperties(e.mass, { x: lc[0], y: lc[1], z: lc[2] }, I, { x: 0, y: 0, z: 0, w: 1 });
       } else d.setMass(0);
       d.setTranslation(c[0], c[1], c[2]);
-      this.addCollider(d, rec, e, c, q, e.cols, e.friction);
+      this.addCollider(d, rec, e, c, q, e.cols, e.friction, e.restitution ?? 0.38, e.material || 'plastic');
     });
     if (e.raised) { e.raised = false; if (!e.pending) { e.pending = true; this.pendingStuds.push(e); } }
     for (const c of e.studCols) this.dropCollider(c);
     e.studCols.length = 0;
   }
 
-  addCollider(desc, rec, e, c, q, list, friction) {
-    desc.setFriction(friction).setRestitution(0.12)
+  addCollider(desc, rec, e, c, q, list, friction, restitution = 0.38, material = 'plastic', restRule = null) {
+    desc.setFriction(friction).setRestitution(restitution)
       .setActiveEvents(R.ActiveEvents.COLLISION_EVENTS | R.ActiveEvents.CONTACT_FORCE_EVENTS)
       .setContactForceEventThreshold(0.35 * NEWTON);
+    if (material === 'rubber' && R.CoefficientCombineRule) desc.setFrictionCombineRule(R.CoefficientCombineRule.Max);
+    if (restRule !== null && R.CoefficientCombineRule) desc.setRestitutionCombineRule(restRule);
     if (this.base) desc.setCollisionGroups(rec.high ? HIGH : LOW);
     const col = this.world.createCollider(desc, rec.rb);
-    const inf = { h: col.handle, col, rec, el: e ? e.i : -1, pairs: new Set(), c, q };
+    const inf = { h: col.handle, col, rec, el: e ? e.i : -1, pairs: new Set(), c, q, friction, material };
     this.info.set(col.handle, inf);
     list.push(inf);
     return inf;
@@ -295,8 +317,10 @@ export class Sim {
         if (j.raw) { this.world.removeImpulseJoint(j.raw, true); j.raw = null; }
         j.A = A; j.B = B; j.held = null; j.pull = 0;
       }
+      j.bearings = null;
       if (A === B) continue;
       // Deduplicate coaxial joints between the same two rigid bodies (e.g. 2 bearings on one axle)
+      // while recording all sibling bearings so structural loads share across every support stanchion.
       const dup = active.find(k => {
         if (!((k.A === A && k.B === B) || (k.A === B && k.B === A))) return false;
         const dd = Math.abs(k.axis[0] * j.axis[0] + k.axis[1] * j.axis[1] + k.axis[2] * j.axis[2]);
@@ -307,8 +331,10 @@ export class Sim {
       });
       if (dup) {
         if (j.raw) { this.world.removeImpulseJoint(j.raw, true); j.raw = null; }
+        dup.bearings.push(j);
         continue;
       }
+      j.bearings = [j];
       if (!j.raw) {
         const p = { x: j.p[0], y: j.p[1], z: j.p[2] }, ax = { x: j.axis[0], y: j.axis[1], z: j.axis[2] };
         j.raw = this.world.createImpulseJoint(R.JointData.revolute(p, p, ax), A.rb, B.rb, true);
@@ -319,6 +345,11 @@ export class Sim {
       }
       active.push(j);
       A.joints.push(j); B.joints.push(j);
+    }
+    for (const j of active) {
+      const n = j.bearings.length;
+      j.pAvg = [0, 0, 0];
+      for (const b of j.bearings) for (let i = 0; i < 3; i++) j.pAvg[i] += b.p[i] / n;
     }
     // groups of bodies linked by axles, for the joint-force solve
     this.assemblies = [];
@@ -344,20 +375,36 @@ export class Sim {
   driveJoint(j) {
     if (!j.raw) return;
     if (j.motor && this.throttle !== 0) {
-      j.raw.setMotorMaxForce(j.torque * NEWTON);
-      j.raw.configureMotorVelocity(j.rpm * (this.throttle ?? 1) * Math.PI / 30, 1e6);
+      const wGoal = j.rpm * (this.throttle ?? 1) * Math.PI / 30;
+      const ramp = Math.max(0.15, this.motorRamp);
+      // Realistic linear DC motor torque-speed curve (back-EMF): full stall
+      // torque at zero speed, tapering smoothly to zero at no-load speed.
+      const km = 1.8 * j.torque * NEWTON / Math.max(1, Math.abs(wGoal));
+      j.raw.setMotorMaxForce(j.torque * ramp * NEWTON);
+      j.raw.configureMotorVelocity(wGoal, km);
     } else {
-      j.raw.setMotorMaxForce(j.friction * NEWTON);
+      const fric = j.motor ? (j.offFriction ?? j.friction) : j.friction;
+      j.raw.setMotorMaxForce(fric * NEWTON);
       j.raw.configureMotorVelocity(0, 1e5);
     }
   }
-  // Wheels nobody drives: the drag grows with what they carry, as a tyre's does.
+  // Wheels and Technic bearings: rolling/bearing drag scales gently with carried load.
   dragWheels() {
-    for (const j of this.joints) if (j.raw && !j.technic && !j.limits && Math.abs(j.axis[1]) < 0.5 && !(j.motor && this.throttle !== 0) && !(j.A.asleep && j.B.asleep)) j.raw.setMotorMaxForce((j.friction + DRAG * (j.pull || 0)) * NEWTON);
+    for (const j of this.joints) {
+      if (!j.raw || j.limits || (j.motor && this.throttle !== 0) || (j.A.asleep && j.B.asleep)) continue;
+      if (!j.technic && Math.abs(j.axis[1]) < 0.5) {
+        const baseF = j.motor ? (j.offFriction ?? j.friction) : j.friction;
+        j.raw.setMotorMaxForce((baseF + DRAG * (j.pull || 0)) * NEWTON);
+      } else if (j.technic && !j.frictionPin && !j.diffInternal && !j.motor) {
+        j.raw.setMotorMaxForce((j.friction + BEARING_DRAG * (j.pull || 0)) * NEWTON);
+      }
+    }
   }
   // -1 reverse, 0 off, 1 forward
   setThrottle(t) {
+    const wasOff = this.throttle === 0;
     this.throttle = t;
+    if (t !== 0 && wasOff) this.motorRamp = 0;
     for (const j of this.joints) if (j.motor) { this.driveJoint(j); if (j.raw) { wake(j.A.rb); wake(j.B.rb); } }
   }
   get hasMotors() { return this.joints.some(j => j.motor); }
@@ -384,8 +431,56 @@ export class Sim {
     }
   }
 
+  ensureAwake(rec) {
+    if (rec.ground || !rec.asleep || rec.gone) return;
+    rec.asleep = false;
+    wake(rec.rb);
+    rec.rb.linvel(rec.v0); rec.rb.angvel(rec.w0);
+    if (rec.pushed) { rec.rb.resetForces(false); rec.rb.resetTorques(false); rec.pushed = false; }
+    if (rec.tracked || rec.prop) {
+      toMat(rec.quat, rec.R);
+      rec.sumJ.fill(0); rec.contacts.length = 0; rec.table.length = 0; rec.hits.clear();
+    }
+  }
+
+  // Gentle air drag on fast-flying hollow bricks and rolling resistance on round
+  // loose bodies (cannonballs, tipped weights, detached wheels) touching a surface.
+  applyAmbientDrag() {
+    for (const rec of this.recs) {
+      if (rec.ground || rec.asleep || rec.gone) continue;
+      if (!rec.prop) {
+        const vx = rec.v0.x, vy = rec.v0.y, vz = rec.v0.z;
+        const spd = Math.hypot(vx, vy, vz);
+        if (spd > 35) {
+          // Hollow ABS brick terminal velocity ~11 m/s (~1375 studs/s)
+          const area = Math.pow(Math.max(0.5, rec.mass), 2 / 3);
+          const k = 1.6e-3 * area * spd;
+          rec.rb.addForce({ x: -k * vx, y: -k * vy, z: -k * vz }, false);
+          rec.pushed = true;
+        }
+      } else {
+        // Rolling resistance for props resting/rolling on the table or bricks
+        let touching = false;
+        for (const c of rec.cols) if (c.pairs.size) { touching = true; break; }
+        if (!touching) continue;
+        const wx = rec.w0.x, wy = rec.w0.y, wz = rec.w0.z, wmag = Math.hypot(wx, wy, wz);
+        if (wmag > 0.05) {
+          const r = rec.prop.size.r || 1;
+          const crr = rec.prop.kind === 'ball' ? 0.015 : 0.03;
+          const tq = Math.min(crr * rec.mass * GRAVITY * r, wmag * rec.I[0] / (4 * DT));
+          rec.rb.addTorque({ x: -tq * wx / wmag, y: -tq * wy / wmag, z: -tq * wz / wmag }, false);
+          rec.pushed = true;
+        }
+      }
+    }
+  }
+
   step() {
     this.time += DT; this.steps++;
+    if (this.throttle !== 0 && this.motorRamp < 1) {
+      this.motorRamp = Math.min(1, this.motorRamp + DT / MOTOR_RAMP_TIME);
+      for (const j of this.joints) if (j.motor && j.raw) this.driveJoint(j);
+    }
     this.shakeGround();
     if (this.grab && !this.grab.rec.ground) wake(this.grab.rec.rb);
     for (const rec of this.recs) {
@@ -402,8 +497,8 @@ export class Sim {
     this.ground.contacts.length = 0; this.ground.hits.clear();
     if (this.grab) this.pullGrab();
     if (this.joints.length) this.dragWheels();
-    if (this.meshes.length) this.turnGears();
-    if (this.diffs.length) this.turnDiffs();
+    this.applyAmbientDrag();
+    if (this.meshes.length || this.diffs.length) this.solveDrivetrain();
 
     this.world.step(this.events);
     this.stale = false;
@@ -426,6 +521,7 @@ export class Sim {
     });
 
     this.syncPoses();
+    for (const rec of this.recs) if (!rec.ground && !rec.asleep) toMat(rec.quat, rec.R);
     if (this.props.length) this.bearUp();
     for (const rec of this.recs) rec.energy *= FADE;
     for (const a of this.assemblies) a.energy *= FADE;
@@ -466,7 +562,7 @@ export class Sim {
     const np = this.world.narrowPhase, bodies = this.world.bodies;
     const pt = this._pt ||= { x: 0, y: 0, z: 0 }, nn = this._nn ||= { x: 0, y: 0, z: 0 };
     let A, B, ta, tb, last;
-    const side = (inf, other, m, k, first, J) => {
+    const side = (inf, other, m, k, first, J, share) => {
       const p = first ? m.localContactPoint1(k, pt) : m.localContactPoint2(k, pt);
       const n = first ? m.localNormal1(nn) : m.localNormal2(nn);
       if (!p) return;
@@ -476,9 +572,11 @@ export class Sim {
       x += inf.c[0]; y += inf.c[1]; z += inf.c[2];
       this.push(rec, e, x, y, z, -nx * J, -ny * J, -nz * J);
       if (rec.ground) last.push(e, x, y, z, -nx * J, -ny * J, -nz * J);
-      rec.contacts.push(e, x, y, z, J, nx, ny, nz);
+      const fa = inf.friction ?? 0.42, fb = other.friction ?? 0.42;
+      const mu = (inf.material === 'rubber' || other.material === 'rubber') ? Math.max(fa, fb) : 0.5 * (fa + fb);
+      rec.contacts.push(e, x, y, z, J, nx, ny, nz, mu);
       if (other.el < 0 && other.rec.ground && rec.bonds.length) this.onTable(rec, e, x, y, z, -nx * J, -ny * J, -nz * J);
-      if (J > KNOCK) this.knock(rec, other.rec, x, y, z, -nx, -ny, -nz, J);
+      if (J > KNOCK) this.knock(rec, other.rec, x, y, z, -nx, -ny, -nz, J, share);
       rec.hits.set(other.rec, (rec.hits.get(other.rec) || 0) + J);
     };
     // resting on the table without pressing right now: still a place to stand
@@ -491,11 +589,15 @@ export class Sim {
       inf.rec.table.push(this.elements[inf.el], v[0] + inf.c[0], v[1] + inf.c[1], v[2] + inf.c[2]);
     };
     const read = (m, flipped) => {
+      const both = ta && tb;
+      const mA = A.rec.ground ? Infinity : A.rec.mass, mB = B.rec.ground ? Infinity : B.rec.mass;
+      const sA = !both ? 1 : (A.rec.ground ? 0 : B.rec.ground ? 1 : mB / Math.max(1e-6, mA + mB));
+      const sB = !both ? 1 : (B.rec.ground ? 0 : A.rec.ground ? 1 : mA / Math.max(1e-6, mA + mB));
       for (let k = 0, n = m.numContacts(); k < n; k++) {
         const J = m.contactImpulse(k);
         if (!(J > 0)) { if (ta !== tb && m.contactDist(k) < 0.05) near(m, k, flipped); continue; }
-        if (ta) side(A, B, m, k, !flipped, J);
-        if (tb) side(B, A, m, k, flipped, J);
+        if (ta) side(A, B, m, k, !flipped, J, sA);
+        if (tb) side(B, A, m, k, flipped, J, sB);
       }
     };
     for (const p of this.pairs.values()) {
@@ -516,7 +618,8 @@ export class Sim {
 
   // Energy a hit takes out of the motion: push x mean closing speed. Studs that
   // give way to a knock have to be paid for with it (see judge).
-  knock(rec, other, x, y, z, nx, ny, nz, J) {
+  knock(rec, other, x, y, z, nx, ny, nz, J, share = 1) {
+    if (share <= 0) return;
     const M = rec.R, c = rec.com;
     const n = [M[0] * nx + M[1] * ny + M[2] * nz, M[3] * nx + M[4] * ny + M[5] * nz, M[6] * nx + M[7] * ny + M[8] * nz];
     const X = x - c[0], Y = y - c[1], Z = z - c[2];
@@ -528,7 +631,7 @@ export class Sim {
       const b = along(other.rb.linvel(other.v1), other.rb.angvel(other.w1), s, n);
       u -= b + along(other.v0, other.w0, s, n);
     }
-    const E = -0.5 * J * u;
+    const E = -0.5 * J * u * share;
     if (E > 0) this.addEnergy(rec, E);
   }
   addEnergy(rec, E) {
@@ -538,15 +641,18 @@ export class Sim {
   // Friction and axle forces are not reported by the engine. They are whatever
   // is left of each body's change of motion once the known pushes are removed.
   recoverForces() {
-    const G = GRAVITY * DT, r6 = this._r6 ||= new Float64Array(6);
+    const G = GRAVITY * DT, r6 = this._r6 ||= new Float64Array(6), damp = 1 + ANG_DAMP * DT;
     const leftover = (rec, out, o) => {
       rec.rb.linvel(rec.v1); rec.rb.angvel(rec.w1);
       const { R: M, I, sumJ: s, v0, v1, w0, w1, mass } = rec;
       const jx = mass * (v1.x - v0.x), jy = mass * (v1.y - v0.y + G), jz = mass * (v1.z - v0.z);
-      const dx = w1.x - w0.x, dy = w1.y - w0.y, dz = w1.z - w0.z;
-      // into the body frame for the inertia, minus known, back to world
+      // Undo known angular air-damping and account for Euler gyroscopic term w x (I w) * DT
+      const dx = w1.x * damp - w0.x, dy = w1.y * damp - w0.y, dz = w1.z * damp - w0.z;
       const a = M[0] * dx + M[3] * dy + M[6] * dz, b = M[1] * dx + M[4] * dy + M[7] * dz, c = M[2] * dx + M[5] * dy + M[8] * dz;
-      const hx = I[0] * a + I[1] * b + I[2] * c - s[3], hy = I[3] * a + I[4] * b + I[5] * c - s[4], hz = I[6] * a + I[7] * b + I[8] * c - s[5];
+      const wx = M[0] * w1.x + M[3] * w1.y + M[6] * w1.z, wy = M[1] * w1.x + M[4] * w1.y + M[7] * w1.z, wz = M[2] * w1.x + M[5] * w1.y + M[8] * w1.z;
+      const lx = I[0] * wx + I[1] * wy + I[2] * wz, ly = I[3] * wx + I[4] * wy + I[5] * wz, lz = I[6] * wx + I[7] * wy + I[8] * wz;
+      const gx = (wy * lz - wz * ly) * DT, gy = (wz * lx - wx * lz) * DT, gz = (wx * ly - wy * lx) * DT;
+      const hx = I[0] * a + I[1] * b + I[2] * c + gx - s[3], hy = I[3] * a + I[4] * b + I[5] * c + gy - s[4], hz = I[6] * a + I[7] * b + I[8] * c + gz - s[5];
       out[o] = jx - (M[0] * s[0] + M[1] * s[1] + M[2] * s[2]);
       out[o + 1] = jy - (M[3] * s[0] + M[4] * s[1] + M[5] * s[2]);
       out[o + 2] = jz - (M[6] * s[0] + M[7] * s[1] + M[8] * s[2]);
@@ -558,16 +664,16 @@ export class Sim {
     // Friction acts along the contact surface only; the push across it is known.
     const frictionPads = (net, node, rec) => {
       const q = rec.contacts, M = rec.R, c = rec.com;
-      for (let i = 0; i < q.length; i += 8) {
-        const x = q[i + 1] - c[0], y = q[i + 2] - c[1], z = q[i + 3] - c[2], a = q[i + 5], b = q[i + 6], d = q[i + 7];
-        net.slide(node, MU * q[i + 4], M[0] * x + M[1] * y + M[2] * z, M[3] * x + M[4] * y + M[5] * z, M[6] * x + M[7] * y + M[8] * z,
+      for (let i = 0; i < q.length; i += 9) {
+        const x = q[i + 1] - c[0], y = q[i + 2] - c[1], z = q[i + 3] - c[2], a = q[i + 5], b = q[i + 6], d = q[i + 7], mu = q[i + 8];
+        net.slide(node, mu * q[i + 4], M[0] * x + M[1] * y + M[2] * z, M[3] * x + M[4] * y + M[5] * z, M[6] * x + M[7] * y + M[8] * z,
           M[0] * a + M[1] * b + M[2] * d, M[3] * a + M[4] * b + M[5] * d, M[6] * a + M[7] * b + M[8] * d);
       }
     };
     const frictionPush = (rec, y, o) => {
       const q = rec.contacts, M = rec.R, c = rec.com;
-      for (let i = 0; i < q.length; i += 8) {
-        const x = q[i + 1] - c[0], yy = q[i + 2] - c[1], z = q[i + 3] - c[2], w = MU * q[i + 4], a = q[i + 5], b = q[i + 6], d = q[i + 7];
+      for (let i = 0; i < q.length; i += 9) {
+        const x = q[i + 1] - c[0], yy = q[i + 2] - c[1], z = q[i + 3] - c[2], w = q[i + 8] * q[i + 4], a = q[i + 5], b = q[i + 6], d = q[i + 7];
         const rx = M[0] * x + M[1] * yy + M[2] * z, ry = M[3] * x + M[4] * yy + M[5] * z, rz = M[6] * x + M[7] * yy + M[8] * z;
         const nx = M[0] * a + M[1] * b + M[2] * d, ny = M[3] * a + M[4] * b + M[5] * d, nz = M[6] * a + M[7] * b + M[8] * d;
         const ux = y[o] + y[o + 4] * rz - y[o + 5] * ry, uy = y[o + 1] + y[o + 5] * rx - y[o + 3] * rz, uz = y[o + 2] + y[o + 3] * ry - y[o + 4] * rx, un = ux * nx + uy * ny + uz * nz;
@@ -593,25 +699,28 @@ export class Sim {
       if (recs.every(r => r.asleep)) {
         // nothing moves, but the axles go on pressing on whatever is fixed
         for (const j of joints) if (j.held) {
-          const { e, J, T } = j.held;
-          this.push(this.ground, e, j.p[0], j.p[1], j.p[2], J[0], J[1], J[2]);
-          for (let i = 0; i < 3; i++) { this.fresh[6 * e.i + 3 + i] += T[i]; this.ground.sumJ[3 + i] += T[i]; }
+          for (const h of j.held) {
+            this.push(this.ground, h.e, h.p[0], h.p[1], h.p[2], h.J[0], h.J[1], h.J[2]);
+            for (let i = 0; i < 3; i++) { this.fresh[6 * h.e.i + 3 + i] += h.T[i]; this.ground.sumJ[3 + i] += h.T[i]; }
+          }
         }
         continue;
       }
       const n = recs.length;
       const f = asm.f ||= new Float64Array(6 * n), y = asm.y ||= new Float64Array(6 * n);
       // axles are far stiffer than any grip of friction, so they get their due
-      let W = 0; for (const r of recs) { W += r.mass * G; for (let i = 4; i < r.contacts.length; i += 8) W += r.contacts[i]; } W *= 200;
+      let W = 0; for (const r of recs) { W += r.mass * G; for (let i = 4; i < r.contacts.length; i += 9) W += r.contacts[i]; } W *= 200;
       net.begin(1e-9 * W);
       recs.forEach((r, i) => { leftover(r, f, 6 * i); frictionPads(net, i, r); });
       F[0] = F[1] = F[2] = W;
       joints.forEach((j, k) => {
         const ra = j.ra ||= new Float64Array(3), rb = j.rb ||= new Float64Array(3), T = j.T ||= new Float64Array(9), ax = j.ax ||= new Float64Array(3);
-        arm(j.A, j.p, ra); arm(j.B, j.p, rb);
+        const jp = j.pAvg || j.p;
+        arm(j.A, jp, ra); arm(j.B, jp, rb);
         const M = j.B.ground ? j.A.R : j.B.R;
         for (let i = 0; i < 3; i++) ax[i] = M[3 * i] * j.axis[0] + M[3 * i + 1] * j.axis[1] + M[3 * i + 2] * j.axis[2];
-        const free = j.motor && this.throttle !== 0 || j.friction > 0.01 ? 0 : 0.999;
+        const effFric = j.motor && this.throttle === 0 ? (j.offFriction ?? j.friction) : j.friction;
+        const free = (j.motor && this.throttle !== 0) || effFric > 0.01 ? 0 : 0.999;
         for (let i = 0; i < 3; i++) for (let l = 0; l < 3; l++) T[3 * i + l] = W * ((i === l ? 1 : 0) - free * ax[i] * ax[l]);
         net.pad(k, F, T, ra[0], ra[1], ra[2], rb[0], rb[1], rb[2]);
       });
@@ -628,33 +737,48 @@ export class Sim {
           q[0] += g * y[o + 3]; q[1] += g * y[o + 4]; q[2] += g * y[o + 5];
         }
         const T = j.T, t = [0, 1, 2].map(i => T[3 * i] * q[0] + T[3 * i + 1] * q[1] + T[3 * i + 2] * q[2]);
-        for (const [rec, el, g] of [[j.B, j.b, 1], [j.A, j.a, -1]]) {
-          const M = rec.R, e = this.elements[el];
-          const loc = (v, i) => g * (M[i] * v[0] + M[3 + i] * v[1] + M[6 + i] * v[2]);
-          const J = [W * loc(s, 0), W * loc(s, 1), W * loc(s, 2)], Q = [loc(t, 0), loc(t, 1), loc(t, 2)];
-          this.push(rec, e, j.p[0], j.p[1], j.p[2], J[0], J[1], J[2]);
-          const o = 6 * e.i + 3;
-          for (let i = 0; i < 3; i++) { this.fresh[o + i] += Q[i]; rec.sumJ[3 + i] += Q[i]; }
-          if (rec.ground) j.held = { e, J, T: Q };
+        const list = j.bearings || [j], inv = 1 / list.length;
+        j.held = null;
+        for (const br of list) {
+          const bA = this.elements[br.a], bB = this.elements[br.b];
+          const pairs = bA.rec === j.A ? [[j.B, bB, 1], [j.A, bA, -1]] : [[j.B, bA, 1], [j.A, bB, -1]];
+          for (const [rec, e, g] of pairs) {
+            const M = rec.R;
+            const loc = (v, i) => g * inv * (M[i] * v[0] + M[3 + i] * v[1] + M[6 + i] * v[2]);
+            const J = [W * loc(s, 0), W * loc(s, 1), W * loc(s, 2)], Q = [loc(t, 0), loc(t, 1), loc(t, 2)];
+            this.push(rec, e, br.p[0], br.p[1], br.p[2], J[0], J[1], J[2]);
+            const o = 6 * e.i + 3;
+            for (let i = 0; i < 3; i++) { this.fresh[o + i] += Q[i]; rec.sumJ[3 + i] += Q[i]; }
+            if (rec.ground) { (j.held ||= []).push({ e, p: br.p, J, T: Q }); }
+          }
         }
         j.pull = Math.hypot(s[0], s[1], s[2]) * W / DT / NEWTON;
       });
     }
   }
 
-  // Turn this step's pushes into the load on each element: the steady part as it
-  // is, and whatever is sudden about it amplified.
+  // Turn this step's pushes into the load on each element: sudden loading
+  // amplifies strain dynamically, while sudden unloading relaxes gently without
+  // creating phantom opposite-sign snapping.
   soak(rec) {
     const { load, prevLoad, fresh, steady, freshT, steadyT, loadT } = this, flat = !rec.ground && rec.bonds.length > 0;
+    const dyn = (now, st) => {
+      const sudden = now - st;
+      // Unloading back toward zero from a steady load: gentle elastic springback only
+      if (st * sudden < 0 && Math.abs(now) < Math.abs(st) && now * st >= 0) return now + UNLOAD_REBOUND * sudden;
+      return st + KICK * sudden;
+    };
     for (const e of rec.els) for (let o = 6 * e.i, k = 0; k < 6; k++, o++) {
       prevLoad[o] = load[o];
-      const now = fresh[o] / DT, sudden = now - steady[o];
-      load[o] = steady[o] + KICK * sudden;
-      steady[o] += SETTLE * sudden;
+      const now = fresh[o] / DT, st = steady[o];
+      load[o] = dyn(now, st);
+      steady[o] = st + SETTLE * (now - st);
       fresh[o] = 0;
       if (flat) {
-        const t = freshT[o] / DT - steadyT[o];
-        loadT[o] = steadyT[o] + KICK * t; steadyT[o] += SETTLE * t; freshT[o] = 0;
+        const nowT = freshT[o] / DT, stT = steadyT[o];
+        loadT[o] = dyn(nowT, stT);
+        steadyT[o] = stT + SETTLE * (nowT - stT);
+        freshT[o] = 0;
       }
     }
   }
@@ -686,9 +810,20 @@ export class Sim {
     const F = [0, 0, 0], T = new Float64Array(9), E = this.elements, ZERO = [0, 0, 0];
     rec.pads.forEach((b, i) => {
       if (!b.alive) return;
-      const k = b.k, ks = 0.6 * k;
-      F[0] = F[2] = ks; F[1] = k;
-      T[0] = k * b.d * b.d / 12; T[8] = k * b.w * b.w / 12; T[4] = ks * (b.w * b.w + b.d * b.d) / 12;
+      T.fill(0);
+      if (b.technic) {
+        const a = b.axis || [1, 0, 0];
+        const kAx = 3.5, kRad = 6.0, kTor = b.techKind === 'axle' ? 8.0 : 2.5, kBend = 5.0;
+        for (let r = 0; r < 3; r++) {
+          F[r] = kRad + (kAx - kRad) * a[r] * a[r];
+          for (let c = 0; c < 3; c++) T[3 * r + c] = (r === c ? kBend : 0) + (kTor - kBend) * a[r] * a[c];
+        }
+      } else {
+        const k = b.k, ks = 0.6 * k;
+        F[0] = F[2] = ks; F[1] = k;
+        T[0] = b.Ixx; T[4] = b.Iyy; T[8] = b.Izz;
+        T[2] = T[6] = b.Ixz || 0;
+      }
       const ca = b.a < 0 ? ZERO : E[b.a].com, cb = E[b.b].com, p = b.p;
       net.pad(i, F, T, p[0] - ca[0], p[1] - ca[1], p[2] - ca[2], p[0] - cb[0], p[1] - cb[1], p[2] - cb[2]);
     });
@@ -722,10 +857,10 @@ export class Sim {
     if (rec.dirty) this.makeNet(rec); else if (rec.weak) this.stiffen(rec);
     const { f, x } = this, els = rec.els;
     if (rec.ground) {
-      const [ax, , az] = this.quakeAcc;
+      const [ax, ay, az] = this.quakeAcc;
       for (const e of els) {
         const o = 6 * e.i, q = 6 * e.node;
-        f[q] = load[o] - e.mass * ax; f[q + 1] = load[o + 1] - e.mass * GRAVITY; f[q + 2] = load[o + 2] - e.mass * az;
+        f[q] = load[o] - e.mass * ax; f[q + 1] = load[o + 1] - e.mass * (GRAVITY + ay); f[q + 2] = load[o + 2] - e.mass * az;
         f[q + 3] = load[o + 3]; f[q + 4] = load[o + 4]; f[q + 5] = load[o + 5];
       }
     } else {
@@ -775,23 +910,65 @@ export class Sim {
     const lim = this.grip * NEWTON, E = this.elements;
     let worst = 0;
     for (const b of rec.bonds) {
-      let sy = 0, qx = 0, qz = 0;
+      let sx = 0, sy = 0, sz = 0, qx = 0, qy = 0, qz = 0;
       const eb = E[b.b], p = b.p;
       if (eb[node] >= 0) {
-        const o = 6 * eb[node]; qx = x[o + 3]; qz = x[o + 5];
-        sy = x[o + 1] + qz * (p[0] - eb.com[0]) - qx * (p[2] - eb.com[2]);
+        const o = 6 * eb[node];
+        qx = x[o + 3]; qy = x[o + 4]; qz = x[o + 5];
+        const rx = p[0] - eb.com[0], ry = p[1] - eb.com[1], rz = p[2] - eb.com[2];
+        sx = x[o] + qy * rz - qz * ry;
+        sy = x[o + 1] + qz * rx - qx * rz;
+        sz = x[o + 2] + qx * ry - qy * rx;
       }
       if (b.a >= 0) {
         const ea = E[b.a];
         if (ea[node] >= 0) {
-          const o = 6 * ea[node], ux = x[o + 3], uz = x[o + 5];
-          sy -= x[o + 1] + uz * (p[0] - ea.com[0]) - ux * (p[2] - ea.com[2]);
-          qx -= ux; qz -= uz;
+          const o = 6 * ea[node], ux = x[o + 3], uy = x[o + 4], uz = x[o + 5];
+          const rx = p[0] - ea.com[0], ry = p[1] - ea.com[1], rz = p[2] - ea.com[2];
+          sx -= x[o] + uy * rz - uz * ry;
+          sy -= x[o + 1] + uz * rx - ux * rz;
+          sz -= x[o + 2] + ux * ry - uy * rx;
+          qx -= ux; qy -= uy; qz -= uz;
         }
       }
-      const N = b.k * sy, mx = b.k * b.w * b.w / 12 * qz, mz = -b.k * b.d * b.d / 12 * qx;
-      const h = N * b.w / 2, g = N * b.d / 2, l = b.lever;
-      const v = Math.max((h + mx) / l[0], (h - mx) / l[1], (g + mz) / l[2], (g - mz) / l[3], 0) / lim;
+      let v;
+      if (b.technic) {
+        const a = b.axis || [1, 0, 0];
+        const kAx = 3.5, kRad = 6.0, kTor = b.techKind === 'axle' ? 8.0 : 2.5, kBend = 5.0;
+        const uAx = sx * a[0] + sy * a[1] + sz * a[2];
+        const uRad = Math.hypot(sx - uAx * a[0], sy - uAx * a[1], sz - uAx * a[2]);
+        const qAx = qx * a[0] + qy * a[1] + qz * a[2];
+        const qBend = Math.hypot(qx - qAx * a[0], qy - qAx * a[1], qz - qAx * a[2]);
+        const vAx = Math.abs(kAx * uAx) / ((b.techKind === 'axle' ? 3.2 : 4.0) * lim);
+        const vRad = (kRad * uRad) / (9.0 * lim);
+        const vBend = (kBend * qBend) / (7.5 * lim);
+        const vTor = Math.abs(kTor * qAx) / ((b.techKind === 'axle' ? 22.0 : 2.5) * lim);
+        v = Math.max(vAx, vRad, vBend, vTor);
+      } else {
+        const N = b.k * sy;
+        const mx = b.Izz * qz + (b.Ixz || 0) * qx;
+        const mz = -(b.Ixx * qx + (b.Ixz || 0) * qz);
+        const l = b.lever;
+        const hx0 = p[0] - b.x0, hx1 = b.x1 - p[0], hz0 = p[2] - b.z0, hz1 = b.z1 - p[2];
+        v = Math.max((N * hx0 + mx) / l[0], (N * hx1 - mx) / l[1], (N * hz0 + mz) / l[2], (N * hz1 - mz) / l[3], 0);
+        // Combined 360° biaxial prying so diagonal moments don't get artificially 41% stronger
+        const Mmag = Math.hypot(mx, mz);
+        if (Mmag > 1e-6 && Math.abs(mx) > 1e-6 && Math.abs(mz) > 1e-6) {
+          const ux = Math.abs(mx) / Mmag, uz = Math.abs(mz) / Mmag;
+          const lx = mx >= 0 ? l[0] : l[1], lz = mz >= 0 ? l[2] : l[3];
+          const hx = mx >= 0 ? hx0 : hx1, hz = mz >= 0 ? hz0 : hz1;
+          const Lu = Math.hypot(lx * ux, lz * uz), hu = Math.hypot(hx * ux, hz * uz);
+          const vDiag = (N * hu + Mmag) / Lu;
+          if (vDiag > v) v = vDiag;
+        }
+        v /= lim;
+        // In-plane yaw twist about vertical stud axis (single 1x1 studs twist free easily)
+        const vTwist = Math.abs(b.Iyy * qy) / (b.twistArm * (b.studs === 1 ? 1.5 : 2.2) * lim);
+        // Extreme flush horizontal shear
+        const vShear = (0.6 * b.k * Math.hypot(sx, sz)) / (4.5 * b.studs * lim);
+        if (vTwist > v) v = vTwist;
+        if (vShear > v) v = vShear;
+      }
       b[key] = v;
       if (v > worst) worst = v;
     }
@@ -916,9 +1093,11 @@ export class Sim {
     if (b.a >= 0) {
       const ea = this.elements[b.a];
       ea.bonds.splice(ea.bonds.indexOf(b), 1);
-      const at = new Set(b.pts.map(([x, z]) => cellKey(x, b.y / PLATE, z)));
-      ea.studs.forEach((s, k) => { if (at.has(cellKey(s[0], s[1], s[2]))) ea.covered[k] = 0; });
-      if (!ea.pending) { ea.pending = true; this.pendingStuds.push(ea); }
+      if (!b.technic) {
+        const at = new Set(b.pts.map(([x, z]) => cellKey(x, b.y / PLATE, z)));
+        ea.studs.forEach((s, k) => { if (at.has(cellKey(s[0], s[1], s[2]))) ea.covered[k] = 0; });
+        if (!ea.pending) { ea.pending = true; this.pendingStuds.push(ea); }
+      }
     }
   }
 
@@ -939,12 +1118,15 @@ export class Sim {
     let keep;
     if (rec.ground) keep = parts.filter(p => p.grounded).flatMap(p => p.els);
     else keep = parts.reduce((a, b) => (b.els.length > a.els.length ? b : a)).els;
-    const { load, prevLoad } = this;
-    for (const e of rec.els) for (let o = 6 * e.i, k = 0; k < 6; k++, o++) load[o] = prevLoad[o] + when * (load[o] - prevLoad[o]);
+    const { load, prevLoad, steady, steadyT } = this;
+    for (const e of rec.els) for (let o = 6 * e.i, k = 0; k < 6; k++, o++) {
+      load[o] = prevLoad[o] + when * (load[o] - prevLoad[o]);
+      steady[o] *= when; steadyT[o] *= when;
+    }
 
     let v = { x: 0, y: 0, z: 0 }, w = { x: 0, y: 0, z: 0 };
     const com0 = [...rec.com], M = toMat(rec.quat, new Float64Array(9));
-    if (rec.ground) v = { x: this.quakeVel?.[0] || 0, y: 0, z: this.quakeVel?.[2] || 0 };
+    if (rec.ground) v = { x: this.quakeVel?.[0] || 0, y: this.quakeVel?.[1] || 0, z: this.quakeVel?.[2] || 0 };
     else { mix(v, rec.v0, rec.v1, when); mix(w, rec.w0, rec.w1, when); }
     for (const [o, J] of rec.hits) {
       if (o.ground || o.asleep || J < 0.02 * NEWTON * DT) continue;
@@ -1023,13 +1205,52 @@ export class Sim {
     }
   }
 
-  // ------------------------------------------------------------------- gears
-  // Meshed gears share one speed where their teeth touch. Supports 3D parallel
-  // spur gears, 90° bevel gears, and 90° self-locking worm-spur pairs.
-  turnGears() {
-    const list = this._gl ||= [];
-    list.length = 0;
-    for (const rec of this.recs) { rec.pendingTq = null; rec.spins = null; }
+  // --------------------------------------------------- unified drivetrain
+  // Solves ALL meshed gears (3D spur, 90° bevel, direction-dependent
+  // self-locking worm) AND Open/Torsen differentials simultaneously in one
+  // coupled Sequential Impulse (PGS) loop so full motor torque flows cleanly
+  // through gear trains into differential outputs without phase lag.
+  solveDrivetrain() {
+    // 1. Propagate wakefulness across coupled meshes & differentials BEFORE
+    // reading v0/w0/R so no woken body is ever skipped by syncPoses/recoverForces.
+    const motorRunning = this.throttle !== 0;
+    for (let pass = 0; pass < 3; pass++) {
+      let woke = false;
+      for (const m of this.meshes) {
+        const A = m.a.e.rec, B = m.b.e.rec;
+        if (A === B || (A.ground && B.ground)) continue;
+        const aOn = (!A.ground && !A.asleep) || (motorRunning && A.joints.some(j => j.motor));
+        const bOn = (!B.ground && !B.asleep) || (motorRunning && B.joints.some(j => j.motor));
+        if (aOn && B.asleep && !B.ground) { this.ensureAwake(B); woke = true; }
+        if (bOn && A.asleep && !A.ground) { this.ensureAwake(A); woke = true; }
+      }
+      for (const d of this.diffs) {
+        const C = this.elements[d.carrier].rec, L = this.elements[d.left].rec, R = this.elements[d.right].rec;
+        const any = (!C.ground && !C.asleep) || (!L.ground && !L.asleep) || (!R.ground && !R.asleep);
+        if (!any) continue;
+        for (const r of [C, L, R]) if (!r.ground && r.asleep) { this.ensureAwake(r); woke = true; }
+      }
+      if (!woke) break;
+    }
+
+    const gearList = this._gl ||= [];
+    const diffList = this._dl ||= [];
+    gearList.length = 0; diffList.length = 0;
+    for (const rec of this.recs) rec.spins = null;
+
+    // Closed-form shaft angular velocity under external torque impulse Q,
+    // matching Rapier's ForceBased linear DC motor torque-speed curve.
+    const spinVel = (s, Q) => {
+      const free = s.w + s.ii * Q;
+      if (!s.cap) return free;
+      const denom = s.alpha > 1e8 ? (s.ii + s.bii) : (1 + s.alpha * (s.ii + s.bii));
+      let jm = s.alpha > 1e8 ? (s.goal - free) / denom : (s.alpha * (s.goal - free)) / denom;
+      if (jm > s.cap) jm = s.cap;
+      else if (jm < -s.cap) jm = -s.cap;
+      return free + s.ii * jm;
+    };
+
+    // Build gear mesh constraints
     for (const m of this.meshes) {
       const A = m.a.e.rec, B = m.b.e.rec;
       if (A === B || (A.ground && B.ground)) continue;
@@ -1076,169 +1297,284 @@ export class Sim {
         worm = true;
       }
       if (!m.on) { m.on = true; m.err = 0; }
-      const ga = this.gearSide(A, m.a, na, p, t, armW, worm), gb = this.gearSide(B, m.b, nb, p, t, armS, false);
+      const ga = this.gearSide(A, m.a, na, p, t, armW), gb = this.gearSide(B, m.b, nb, p, t, armS);
       if (ga.k + gb.k < 1e-9) continue;
-      if (worm && !ga.motorOn) m.err = 0;
-      else m.err = Math.max(-0.05, Math.min(0.05, m.err + (ga.lin + ga.s.w * ga.arm - gb.lin - gb.s.w * gb.arm) * DT));
-      let cap = (worm ? 12 : 6) * NEWTON * DT;
+      let cap = (worm ? 24 : 14) * NEWTON * DT;
       const ha = ga.base || A, hb = gb.base || B;
       if (ha !== hb) for (const h of [ha, hb]) if (!h.ground) cap = Math.min(cap, 0.5 * GRAVITY * DT * (h.assembly ? h.assembly.recs.reduce((q, r) => q + r.mass, 0) : h.mass));
-      list.push({ m, ga, gb, t, p, cap, worm, j: 0 });
+      gearList.push({ m, ga, gb, t, p, cap, worm, j: 0, wq: 0 });
     }
-    const spin = (s, Q) => Math.max(s.w + s.ii * (Q - s.cap), Math.min(s.w + s.ii * (Q + s.cap), s.cap ? s.goal + s.both * Q : s.w + s.ii * Q));
-    for (const g of list) { g.j = Math.max(-g.cap, Math.min(g.cap, g.m.last * 0.95)); g.ga.s.Q += g.j * g.ga.arm; g.gb.s.Q -= g.j * g.gb.arm; }
-    for (let it = 0; it < 12; it++) for (const g of list) {
-      const { ga, gb } = g, a0 = ga.s.Q - g.j * ga.arm, b0 = gb.s.Q + g.j * gb.arm, bias = ga.lin - gb.lin + 0.15 / DT * g.m.err;
-      const give = g.worm && !g.ga.motorOn ? 0 : GIVE;
-      const off = j => (ga.k ? spin(ga.s, a0 + j * ga.arm) * ga.arm : 0) - (gb.k ? spin(gb.s, b0 - j * gb.arm) * gb.arm : 0) + bias + give * j;
-      let lo = -g.cap, hi = g.cap;
-      if (off(lo) >= 0) hi = lo; else if (off(hi) <= 0) lo = hi;
-      else {
-        if (Math.abs(off(g.j)) < 1e-7) continue;
-        for (let k = 0; k < 44 && hi - lo > 1e-7; k++) { const mid = (lo + hi) / 2; if (off(mid) > 0) hi = mid; else lo = mid; }
-      }
-      g.j = (lo + hi) / 2;
-      ga.s.Q = a0 + g.j * ga.arm; gb.s.Q = b0 - g.j * gb.arm;
-    }
-    for (const g of list) {
-      g.m.last = g.j;
-      if (Math.abs(g.j) >= g.cap * 0.999) g.m.err = 0;
-      const wormScale = g.worm && !g.ga.motorOn ? 0.15 : 1;
-      this.applyTooth(g.ga, g.p, g.t, g.j * wormScale); this.applyTooth(g.gb, g.p, g.t, -g.j);
-    }
-    for (const rec of this.recs) { rec.spin = null; rec.spins = null; }
-  }
-  // How one gear answers a push along the teeth about its own 3D axis.
-  gearSide(rec, gear, n, p, t, armOverride = null, isWorm = false) {
-    const c = world(rec, gear.c), r = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
-    const arm = armOverride !== null ? armOverride : n[0] * (r[1] * t[2] - r[2] * t[1]) + n[1] * (r[2] * t[0] - r[0] * t[2]) + n[2] * (r[0] * t[1] - r[1] * t[0]);
-    const a = gear.axis;
-    let joint = null;
-    for (const j of rec.joints) {
-      const dd = Math.abs(j.axis[0] * a[0] + j.axis[1] * a[1] + j.axis[2] * a[2]);
-      if (dd < 0.9) continue;
-      const dx = gear.c[0] - j.p[0], dy = gear.c[1] - j.p[1], dz = gear.c[2] - j.p[2];
-      const along = dx * j.axis[0] + dy * j.axis[1] + dz * j.axis[2];
-      if (Math.hypot(dx - along * j.axis[0], dy - along * j.axis[1], dz - along * j.axis[2]) < 0.15) { joint = j; break; }
-    }
-    if (rec.ground) return { rec, gear, n, arm, k: 0, s: { w: 0, ii: 0, both: 0, cap: 0, goal: 0, Q: 0 }, lin: 0, joint: null, base: null, motorOn: false };
-    const wv = rec.v0, om = rec.w0;
-    const cm = world(rec, rec.com), q = [c[0] - cm[0], c[1] - cm[1], c[2] - cm[2]];
-    const lin = armOverride !== null ? 0 : (wv.x + om.y * q[2] - om.z * q[1]) * t[0] + (wv.y + om.z * q[0] - om.x * q[2]) * t[1] + (wv.z + om.x * q[1] - om.y * q[0]) * t[2];
-    rec.spins ||= new Map();
-    const key = `${Math.round(Math.abs(a[0]) * 10)},${Math.round(Math.abs(a[1]) * 10)},${Math.round(Math.abs(a[2]) * 10)}`;
-    let spin = rec.spins.get(key);
-    let motorOn = false;
-    if (joint) motorOn = !!(joint.motor && this.throttle !== 0);
-    if (!spin) {
-      const I = rec.I;
-      const Iax = Math.max(1e-4, I[0] * a[0] * a[0] + I[4] * a[1] * a[1] + I[8] * a[2] * a[2] + 2 * (I[1] * a[0] * a[1] + I[2] * a[0] * a[2] + I[5] * a[1] * a[2]));
-      const dx = gear.c[0] - rec.com[0], dy = gear.c[1] - rec.com[1], dz = gear.c[2] - rec.com[2];
-      const along = dx * a[0] + dy * a[1] + dz * a[2];
-      const dPerpSq = (dx - along * a[0]) ** 2 + (dy - along * a[1]) ** 2 + (dz - along * a[2]) ** 2;
-      const Iy = Iax + (joint ? rec.mass * dPerpSq : 0);
-      spin = { w: om.x * n[0] + om.y * n[1] + om.z * n[2], ii: joint ? 1 / Iy : 1 / (Iax + rec.mass * 50), both: 0, cap: 0, goal: 0, Q: 0 };
-      if (joint) {
-        const on = joint.motor && this.throttle !== 0, base = joint.A === rec ? joint.B : joint.A, b = base.ground ? null : base.w0;
-        const jSign = (joint.axis[0] * a[0] + joint.axis[1] * a[1] + joint.axis[2] * a[2]) >= 0 ? 1 : -1;
-        // Self-locking worm: huge static holding torque against being backdriven when its motor is off
-        const extraLock = isWorm && !on ? 4.0 : 0;
-        spin.cap = ((on ? joint.torque : joint.friction) + extraLock) * NEWTON * DT;
-        const bI = base.I, bIax = base.ground ? 0 : Math.max(1e-4, bI[0] * a[0] * a[0] + bI[4] * a[1] * a[1] + bI[8] * a[2] * a[2]);
-        spin.both = base.ground ? 0 : 1 / (Iy + bIax);
-        spin.goal = (b ? b.x * n[0] + b.y * n[1] + b.z * n[2] : 0) + (on ? joint.rpm * (this.throttle ?? 1) * Math.PI / 30 : 0) * jSign * (joint.A === rec ? -1 : 1);
-      } else if (isWorm) {
-        spin.cap = 4.0 * NEWTON * DT;
-      }
-      rec.spins.set(key, spin);
-    }
-    return { rec, gear, n, arm, k: arm * arm * spin.ii, s: spin, lin, joint, base: joint && (joint.A === rec ? joint.B : joint.A), motorOn };
-  }
-  // The push is spread over the step, so that a motor can work against it.
-  applyTooth(g, p, t, j) {
-    if (!j) return;
-    const { rec, gear, base } = g, e = gear.e, J = [t[0] * j, t[1] * j, t[2] * j];
-    const F = { x: J[0] / DT, y: J[1] / DT, z: J[2] / DT };
-    if (base) {
-      const tq = j * g.arm;
-      const wx = g.n[0] * tq, wy = g.n[1] * tq, wz = g.n[2] * tq;
-      rec.rb.addTorque({ x: wx / DT, y: wy / DT, z: wz / DT }, true); rec.pushed = true;
-      if (rec.pendingTq) { rec.pendingTq[0] += wx; rec.pendingTq[1] += wy; rec.pendingTq[2] += wz; }
-      else rec.pendingTq = [wx, wy, wz];
-      const o = 6 * e.i + 3;
-      for (let i = 0; i < 3; i++) { const v = tq * gear.axis[i]; this.fresh[o + i] += v; rec.sumJ[3 + i] += v; }
-      const be = this.elements[g.joint.A === rec ? g.joint.b : g.joint.a];
-      const at = g.joint.p, wp = world(base, at), l = local(base, J);
-      if (!base.ground) { base.rb.addForceAtPoint(F, { x: wp[0], y: wp[1], z: wp[2] }, true); base.pushed = true; }
-      this.push(base, be, at[0], at[1], at[2], l[0], l[1], l[2]);
-    } else {
-      if (!rec.ground) { rec.rb.addForceAtPoint(F, { x: p[0], y: p[1], z: p[2] }, true); rec.pushed = true; }
-      const l = local(rec, J), q = unworld(rec, p);
-      this.push(rec, e, q[0], q[1], q[2], l[0], l[1], l[2]);
-    }
-  }
 
-  // ----------------------------------------------------------- differentials
-  // Enforces the classic differential constraint wL + wR = 2 * wC.
-  // For Torsen (bias > 0 or preload > 0), also adds torque-biasing friction
-  // proportional to |jDiff| so the faster wheel transfers torque to the slower one.
-  turnDiffs() {
-    const axialI = (rec, a, p) => {
-      if (rec.ground) return Infinity;
-      const I = rec.I;
-      const Iax = Math.max(1e-4, I[0] * a[0] * a[0] + I[4] * a[1] * a[1] + I[8] * a[2] * a[2] + 2 * (I[1] * a[0] * a[1] + I[2] * a[0] * a[2] + I[5] * a[1] * a[2]));
-      const dx = p[0] - rec.com[0], dy = p[1] - rec.com[1], dz = p[2] - rec.com[2];
-      const along = dx * a[0] + dy * a[1] + dz * a[2];
-      const dPerpSq = (dx - along * a[0]) ** 2 + (dy - along * a[1]) ** 2 + (dz - along * a[2]) ** 2;
-      return Iax + rec.mass * dPerpSq;
-    };
-    const omega = (rec, n, Iax) => {
-      if (rec.ground) return 0;
-      const w = rec.w0, tq = rec.pendingTq;
-      let val = w.x * n[0] + w.y * n[1] + w.z * n[2];
-      if (tq) val += (tq[0] * n[0] + tq[1] * n[1] + tq[2] * n[2]) / Iax;
-      return val;
-    };
-    const applyAxTq = (rec, el, n, a, tq) => {
-      if (rec.ground || !tq) return;
-      rec.rb.addTorque({ x: n[0] * tq / DT, y: n[1] * tq / DT, z: n[2] * tq / DT }, true);
-      rec.pushed = true;
-      if (Math.abs(tq) > 1e-4) wake(rec.rb);
-      const o = 6 * el.i + 3;
-      for (let i = 0; i < 3; i++) { const v = tq * a[i]; this.fresh[o + i] += v; rec.sumJ[3 + i] += v; }
-    };
+    // Build differential constraints sharing the exact same canonical spin objects!
     for (const d of this.diffs) {
       const eC = this.elements[d.carrier], eL = this.elements[d.left], eR = this.elements[d.right];
       const C = eC.rec, L = eL.rec, R = eR.rec;
       if (C === L && C === R) continue;
       if (C.asleep && L.asleep && R.asleep) continue;
       if (C.ground && L.ground && R.ground) continue;
-      const ref = !C.ground ? C : !L.ground ? L : R;
-      const n = rotVec(ref.R, d.axis);
-      const IC = axialI(C, d.axis, d.p), IL = axialI(L, d.axis, d.p), IR = axialI(R, d.axis, d.p);
-      const invC = C.ground ? 0 : 1 / IC, invL = L.ground ? 0 : 1 / IL, invR = R.ground ? 0 : 1 / IR;
-      const invK = invL + invR + 4 * invC;
-      if (invK < 1e-9) continue;
-      const wC = omega(C, n, IC), wL = omega(L, n, IL), wR = omega(R, n, IR);
-      const errV = wL + wR - 2 * wC;
-      d.err = Math.max(-0.04, Math.min(0.04, (d.err || 0) + errV * DT));
-      const maxJ = 12 * NEWTON * DT;
-      const jDiff = Math.max(-maxJ, Math.min(maxJ, (errV + (0.08 / DT) * d.err) / invK));
-      applyAxTq(C, eC, n, d.axis, 2 * jDiff);
-      applyAxTq(L, eL, n, d.axis, -jDiff);
-      applyAxTq(R, eR, n, d.axis, -jDiff);
+      const spC = this.shaftSpin(C, d.axis, d.p);
+      const spL = this.shaftSpin(L, d.axis, d.p);
+      const spR = this.shaftSpin(R, d.axis, d.p);
+      if (spC.s.ii + spL.s.ii + spR.s.ii < 1e-9) continue;
+      const maxJ = 24 * NEWTON * DT;
+      diffList.push({ d, eC, eL, eR, C, L, R, spC, spL, spR, maxJ, jDiff: 0, jBias: 0 });
+    }
 
-      // Torsen torque-biasing clutch (acts between L and R, zero net torque on carrier)
-      if (d.bias > 0 || d.preload > 0) {
-        const invS = invL + invR;
-        if (invS > 1e-9) {
-          const slip = (wL - invL * jDiff) - (wR - invR * jDiff);
-          const jBiasMax = d.preload * NEWTON * DT + d.bias * Math.abs(jDiff);
-          const jBias = Math.max(-jBiasMax, Math.min(jBiasMax, (0.75 * slip) / invS));
-          applyAxTq(L, eL, n, d.axis, -jBias);
-          applyAxTq(R, eR, n, d.axis, jBias);
+    if (!gearList.length && !diffList.length) return;
+
+    // Helper: direction-dependent worm torque reaction on worm shaft.
+    // Forward drive (worm drives spur): reaction amplified by 1/WORM_EFF (sliding friction).
+    // Reverse backdrive (spur tries to push worm): self-locking thread absorbs it (0 torque on worm).
+    const wormTorque = (g, j, a0) => {
+      const ideal = j * g.ga.arm;
+      if (!ideal) return 0;
+      const wDrive = spinVel(g.ga.s, a0);
+      if (Math.abs(wDrive) < 1e-4) return 0;
+      // Forward driving when spur reaction opposes the worm's motion
+      return ideal * wDrive < 0 ? ideal / WORM_EFF : 0;
+    };
+
+    // Warm-start accumulated impulses for fast convergence
+    for (const g of gearList) {
+      g.j = Math.max(-g.cap, Math.min(g.cap, g.m.last * 0.9));
+      g.wq = g.worm ? wormTorque(g, g.j, g.ga.s.Q) : g.j * g.ga.arm;
+      g.ga.s.Q += g.wq;
+      g.gb.s.Q -= g.j * g.gb.arm;
+    }
+    for (const df of diffList) {
+      df.jDiff = Math.max(-df.maxJ, Math.min(df.maxJ, (df.d.lastDiff || 0) * 0.9));
+      const jbCap = df.d.preload * NEWTON * DT + df.d.bias * Math.abs(df.jDiff);
+      df.jBias = Math.max(-jbCap, Math.min(jbCap, (df.d.lastBias || 0) * 0.9));
+      df.spC.s.Q += 2 * df.jDiff * df.spC.sign;
+      df.spL.s.Q += (-df.jDiff - df.jBias) * df.spL.sign;
+      df.spR.s.Q += (-df.jDiff + df.jBias) * df.spR.sign;
+    }
+
+    // Coupled Projected Gauss-Seidel loop across gears + differentials + Torsen clutches
+    const ITERS = diffList.length ? 24 : 16;
+    for (let it = 0; it < ITERS; it++) {
+      for (const g of gearList) {
+        const { ga, gb } = g;
+        const a0 = ga.s.Q - g.wq, b0 = gb.s.Q + g.j * gb.arm;
+        const bias = ga.lin - gb.lin + (g.worm ? 0.08 : 0.15) / DT * g.m.err;
+        const give = g.worm ? 0.4 * GIVE : GIVE;
+        const off = j => {
+          const wq = g.worm ? wormTorque(g, j, a0) : j * ga.arm;
+          return (ga.k ? spinVel(ga.s, a0 + wq) * ga.arm : 0) - (gb.k ? spinVel(gb.s, b0 - j * gb.arm) * gb.arm : 0) + bias + give * j;
+        };
+        let lo = -g.cap, hi = g.cap;
+        if (off(lo) >= 0) hi = lo;
+        else if (off(hi) <= 0) lo = hi;
+        else if (Math.abs(off(g.j)) >= 1e-7) {
+          for (let k = 0; k < 36 && hi - lo > 1e-7; k++) {
+            const mid = (lo + hi) * 0.5;
+            if (off(mid) > 0) hi = mid; else lo = mid;
+          }
+          g.j = (lo + hi) * 0.5;
+        }
+        if (lo === hi) g.j = lo;
+        g.wq = g.worm ? wormTorque(g, g.j, a0) : g.j * ga.arm;
+        ga.s.Q = a0 + g.wq;
+        gb.s.Q = b0 - g.j * gb.arm;
+      }
+
+      for (const df of diffList) {
+        const { d, spC, spL, spR, maxJ } = df;
+        // (a) Kinematic constraint: wL + wR - 2*wC = 0
+        const qC0 = spC.s.Q - 2 * df.jDiff * spC.sign;
+        const qL0 = spL.s.Q + df.jDiff * spL.sign;
+        const qR0 = spR.s.Q + df.jDiff * spR.sign;
+        const baum = (0.1 / DT) * (d.err || 0);
+        const fDiff = jd => (
+          spinVel(spL.s, qL0 - jd * spL.sign) * spL.sign +
+          spinVel(spR.s, qR0 - jd * spR.sign) * spR.sign -
+          2 * spinVel(spC.s, qC0 + 2 * jd * spC.sign) * spC.sign + baum
+        );
+        let lo = -maxJ, hi = maxJ;
+        // fDiff is strictly decreasing in jd
+        if (fDiff(lo) <= 0) hi = lo;
+        else if (fDiff(hi) >= 0) lo = hi;
+        else if (Math.abs(fDiff(df.jDiff)) >= 1e-7) {
+          for (let k = 0; k < 32 && hi - lo > 1e-7; k++) {
+            const mid = (lo + hi) * 0.5;
+            if (fDiff(mid) > 0) lo = mid; else hi = mid;
+          }
+          df.jDiff = (lo + hi) * 0.5;
+        }
+        if (lo === hi) df.jDiff = lo;
+        spC.s.Q = qC0 + 2 * df.jDiff * spC.sign;
+        spL.s.Q = qL0 - df.jDiff * spL.sign;
+        spR.s.Q = qR0 - df.jDiff * spR.sign;
+
+        // (b) Torsen torque-biasing clutch between L and R (zero net torque on carrier)
+        if (d.bias > 0 || d.preload > 0) {
+          const jBiasMax = d.preload * NEWTON * DT + d.bias * Math.abs(df.jDiff);
+          const qLb = spL.s.Q + df.jBias * spL.sign;
+          const qRb = spR.s.Q - df.jBias * spR.sign;
+          const fBias = jb => (
+            spinVel(spL.s, qLb - jb * spL.sign) * spL.sign -
+            spinVel(spR.s, qRb + jb * spR.sign) * spR.sign
+          );
+          let blo = -jBiasMax, bhi = jBiasMax;
+          if (jBiasMax <= 1e-9) { blo = bhi = 0; }
+          else if (fBias(blo) <= 0) bhi = blo;
+          else if (fBias(bhi) >= 0) blo = bhi;
+          else if (Math.abs(fBias(df.jBias)) >= 1e-7) {
+            for (let k = 0; k < 28 && bhi - blo > 1e-7; k++) {
+              const mid = (blo + bhi) * 0.5;
+              if (fBias(mid) > 0) blo = mid; else bhi = mid;
+            }
+            df.jBias = (blo + bhi) * 0.5;
+          }
+          if (blo === bhi) df.jBias = blo;
+          spL.s.Q = qLb - df.jBias * spL.sign;
+          spR.s.Q = qRb + df.jBias * spR.sign;
         }
       }
+    }
+
+    // Apply converged gear tooth impulses & update position error
+    for (const g of gearList) {
+      g.m.last = g.j;
+      const vA = g.ga.lin + spinVel(g.ga.s, g.ga.s.Q) * g.ga.arm;
+      const vB = g.gb.lin + spinVel(g.gb.s, g.gb.s.Q) * g.gb.arm;
+      if (Math.abs(g.j) >= g.cap * 0.995) {
+        g.m.err = 0;
+        if (this.onGearSkip && Math.abs(vA - vB) > 2.0 && this.time - this.lastGearSkip > 0.055) {
+          this.lastGearSkip = this.time;
+          this.onGearSkip(Math.abs(g.j) / (NEWTON * DT));
+        }
+      } else {
+        g.m.err = Math.max(-0.04, Math.min(0.04, g.m.err + (vA - vB) * DT));
+      }
+      this.applyTooth(g.ga, g.p, g.t, g.j, g.worm ? g.wq : null);
+      this.applyTooth(g.gb, g.p, g.t, -g.j, null);
+    }
+
+    // Apply converged differential impulses & update kinematic error
+    const applyAxTq = (rec, el, nc, ca, tq) => {
+      if (rec.ground || !tq) return;
+      rec.rb.addTorque({ x: nc[0] * tq / DT, y: nc[1] * tq / DT, z: nc[2] * tq / DT }, true);
+      rec.pushed = true;
+      const o = 6 * el.i + 3;
+      for (let i = 0; i < 3; i++) { const v = tq * ca[i]; this.fresh[o + i] += v; rec.sumJ[3 + i] += v; }
+    };
+    for (const df of diffList) {
+      const { d, eC, eL, eR, C, L, R, spC, spL, spR } = df;
+      d.lastDiff = df.jDiff;
+      d.lastBias = df.jBias;
+      const wC = spinVel(spC.s, spC.s.Q) * spC.sign;
+      const wL = spinVel(spL.s, spL.s.Q) * spL.sign;
+      const wR = spinVel(spR.s, spR.s.Q) * spR.sign;
+      d.err = Math.max(-0.04, Math.min(0.04, (d.err || 0) + (wL + wR - 2 * wC) * DT));
+      applyAxTq(C, eC, spC.nc, spC.ca, 2 * df.jDiff * spC.sign);
+      applyAxTq(L, eL, spL.nc, spL.ca, (-df.jDiff - df.jBias) * spL.sign);
+      applyAxTq(R, eR, spR.nc, spR.ca, (-df.jDiff + df.jBias) * spR.sign);
+    }
+
+    for (const rec of this.recs) rec.spins = null;
+  }
+
+  // Canonical axial spin state for a body about a local axis through `pt`.
+  // Canonicalizes axis sign so opposite-facing gears on the same shaft share
+  // one spin state without sign-flip bugs.
+  shaftSpin(rec, localAxis, pt) {
+    const a = localAxis;
+    const sign = Math.abs(a[0]) > 0.1 ? (a[0] >= 0 ? 1 : -1) : Math.abs(a[1]) > 0.1 ? (a[1] >= 0 ? 1 : -1) : (a[2] >= 0 ? 1 : -1);
+    const ca = [a[0] * sign, a[1] * sign, a[2] * sign];
+    const nc = rotVec(rec.R, ca);
+    if (rec.ground) return { sign, ca, nc, joint: null, base: null, s: { w: 0, ii: 0, bii: 0, cap: 0, alpha: 1e9, goal: 0, Q: 0 } };
+    // Pick the best coaxial support joint (prefer motorized > external/ground > non-diffInternal)
+    let joint = null, bestRank = -1;
+    for (const j of rec.joints) {
+      const dd = Math.abs(j.axis[0] * ca[0] + j.axis[1] * ca[1] + j.axis[2] * ca[2]);
+      if (dd < 0.9) continue;
+      const dx = pt[0] - j.p[0], dy = pt[1] - j.p[1], dz = pt[2] - j.p[2];
+      const along = dx * j.axis[0] + dy * j.axis[1] + dz * j.axis[2];
+      if (Math.hypot(dx - along * j.axis[0], dy - along * j.axis[1], dz - along * j.axis[2]) >= 0.15) continue;
+      const other = j.A === rec ? j.B : j.A;
+      const rank = (j.motor ? 8 : 0) + (other.ground ? 4 : 0) + (j.diffInternal ? 0 : 2);
+      if (rank > bestRank) { bestRank = rank; joint = j; }
+    }
+    rec.spins ||= new Map();
+    const key = `${Math.round(ca[0] * 10)},${Math.round(ca[1] * 10)},${Math.round(ca[2] * 10)}`;
+    let spin = rec.spins.get(key);
+    if (!spin) {
+      const I = rec.I, om = rec.w0;
+      const Iax = Math.max(1e-4, I[0] * ca[0] * ca[0] + I[4] * ca[1] * ca[1] + I[8] * ca[2] * ca[2] + 2 * (I[1] * ca[0] * ca[1] + I[2] * ca[0] * ca[2] + I[5] * ca[1] * ca[2]));
+      const dx = pt[0] - rec.com[0], dy = pt[1] - rec.com[1], dz = pt[2] - rec.com[2];
+      const along = dx * ca[0] + dy * ca[1] + dz * ca[2];
+      const dPerpSq = (dx - along * ca[0]) ** 2 + (dy - along * ca[1]) ** 2 + (dz - along * ca[2]) ** 2;
+      const Iy = Iax + (joint ? rec.mass * dPerpSq : 0);
+      spin = { w: om.x * nc[0] + om.y * nc[1] + om.z * nc[2], ii: joint ? 1 / Iy : 1 / (Iax + rec.mass * 50), bii: 0, cap: 0, alpha: 1e9, goal: 0, Q: 0 };
+      if (joint && !joint.diffInternal) {
+        const on = !!(joint.motor && this.throttle !== 0);
+        const base = joint.A === rec ? joint.B : joint.A, b = base.ground ? null : base.w0;
+        const jSign = (joint.axis[0] * ca[0] + joint.axis[1] * ca[1] + joint.axis[2] * ca[2]) >= 0 ? 1 : -1;
+        const wBase = b ? b.x * nc[0] + b.y * nc[1] + b.z * nc[2] : 0;
+        if (!base.ground) {
+          // Rotate world axis nc into base's local frame for exact axial inertia
+          const ba = local(base, nc), bI = base.I;
+          const bIax = Math.max(1e-4, bI[0] * ba[0] * ba[0] + bI[4] * ba[1] * ba[1] + bI[8] * ba[2] * ba[2] + 2 * (bI[1] * ba[0] * ba[1] + bI[2] * ba[0] * ba[2] + bI[5] * ba[1] * ba[2]));
+          spin.bii = 1 / bIax;
+        }
+        if (on) {
+          const wNoLoad = joint.rpm * (this.throttle ?? 1) * Math.PI / 30 * jSign * (joint.A === rec ? -1 : 1);
+          const ramp = Math.max(0.15, this.motorRamp);
+          spin.cap = joint.torque * ramp * NEWTON * DT;
+          spin.alpha = (1.8 * joint.torque * NEWTON / Math.max(1, Math.abs(wNoLoad))) * DT;
+          spin.goal = wBase + wNoLoad;
+        } else {
+          const fric = joint.motor ? (joint.offFriction ?? joint.friction) : joint.friction;
+          spin.cap = fric * NEWTON * DT;
+          spin.alpha = 1e9;
+          spin.goal = wBase;
+        }
+      }
+      rec.spins.set(key, spin);
+    }
+    const base = joint && !joint.diffInternal ? (joint.A === rec ? joint.B : joint.A) : null;
+    return { sign, ca, nc, joint: joint && !joint.diffInternal ? joint : null, base, s: spin };
+  }
+
+  // How one gear answers a push along the teeth about its own 3D axis.
+  gearSide(rec, gear, n, p, t, armOverride = null) {
+    const c = world(rec, gear.c), r = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+    const geomArm = armOverride !== null ? armOverride : n[0] * (r[1] * t[2] - r[2] * t[1]) + n[1] * (r[2] * t[0] - r[0] * t[2]) + n[2] * (r[0] * t[1] - r[1] * t[0]);
+    const sp = this.shaftSpin(rec, gear.axis, gear.c);
+    const arm = geomArm * sp.sign;
+    if (rec.ground) return { rec, gear, nc: sp.nc, ca: sp.ca, arm, k: 0, s: sp.s, lin: 0, joint: null, base: null };
+    const wv = rec.v0, om = rec.w0;
+    const cm = world(rec, rec.com), q = [c[0] - cm[0], c[1] - cm[1], c[2] - cm[2]];
+    const lin = armOverride !== null ? 0 : (wv.x + om.y * q[2] - om.z * q[1]) * t[0] + (wv.y + om.z * q[0] - om.x * q[2]) * t[1] + (wv.z + om.x * q[1] - om.y * q[0]) * t[2];
+    return { rec, gear, nc: sp.nc, ca: sp.ca, arm, k: arm * arm * sp.s.ii, s: sp.s, lin, joint: sp.joint, base: sp.base };
+  }
+
+  // The push is spread over the step, so that a motor can work against it.
+  // For a worm gear, `tqOverride` applies the direction-dependent worm shaft
+  // torque while preserving full linear thrust reaction on the support frame.
+  applyTooth(g, p, t, j, tqOverride = null) {
+    if (!j && !tqOverride) return;
+    const { rec, gear, base } = g, e = gear.e, J = [t[0] * j, t[1] * j, t[2] * j];
+    const F = { x: J[0] / DT, y: J[1] / DT, z: J[2] / DT };
+    if (base) {
+      const tq = tqOverride !== null ? tqOverride : j * g.arm;
+      if (tq) {
+        const wx = g.nc[0] * tq, wy = g.nc[1] * tq, wz = g.nc[2] * tq;
+        rec.rb.addTorque({ x: wx / DT, y: wy / DT, z: wz / DT }, true); rec.pushed = true;
+        const o = 6 * e.i + 3;
+        for (let i = 0; i < 3; i++) { const v = tq * g.ca[i]; this.fresh[o + i] += v; rec.sumJ[3 + i] += v; }
+      }
+      if (j) {
+        const be = this.elements[g.joint.A === rec ? g.joint.b : g.joint.a];
+        const at = g.joint.pAvg || g.joint.p, wp = world(base, at), l = local(base, J);
+        if (!base.ground) { base.rb.addForceAtPoint(F, { x: wp[0], y: wp[1], z: wp[2] }, true); base.pushed = true; }
+        this.push(base, be, at[0], at[1], at[2], l[0], l[1], l[2]);
+      }
+    } else if (j) {
+      if (!rec.ground) { rec.rb.addForceAtPoint(F, { x: p[0], y: p[1], z: p[2] }, true); rec.pushed = true; }
+      const l = local(rec, J), q = unworld(rec, p);
+      this.push(rec, e, q[0], q[1], q[2], l[0], l[1], l[2]);
     }
   }
 
@@ -1252,11 +1588,12 @@ export class Sim {
   }
   endGrab() { this.grab = null; }
   // A stiff elastic band from the grabbed spot to the pointer, solved ahead so
-  // it cannot overshoot whatever the weight of the piece.
+  // it cannot overshoot whatever the weight or rotational leverage of the piece.
   pullGrab() {
     const g = this.grab, rec = g.rec;
     const p = world(rec, g.p), d = [g.target.x - p[0], g.target.y - p[1], g.target.z - p[2]];
-    const K = (0.25 + 0.035 * Math.hypot(d[0], d[1], d[2])) * NEWTON;
+    const dlen = Math.hypot(d[0], d[1], d[2]);
+    const K = (0.25 + 0.035 * dlen) * NEWTON;
     let J;
     if (rec.ground) J = d.map(v => K * v * DT);
     else {
@@ -1272,7 +1609,14 @@ export class Sim {
       const X = [0, -rl[2], rl[1], rl[2], 0, -rl[0], -rl[1], rl[0], 0];
       const A = new Float64Array(9), B = new Float64Array(9);
       const XV = mul3(X, V), Q = mul3(XV, X);
-      const meff = rec.mass;                                // damping follows the piece's weight
+      // Directional effective mass at the grabbed point (handles wheel rims & long beams cleanly)
+      let invMeff = im - (Q[0] + Q[4] + Q[8]) / 3;
+      if (dlen > 1e-4) {
+        const dx = dl[0] / dlen, dy = dl[1] / dlen, dz = dl[2] / dlen;
+        const qd = dx * (Q[0] * dx + Q[1] * dy + Q[2] * dz) + dy * (Q[3] * dx + Q[4] * dy + Q[5] * dz) + dz * (Q[6] * dx + Q[7] * dy + Q[8] * dz);
+        invMeff = im - qd;
+      }
+      const meff = Math.max(0.05 * rec.mass, Math.min(rec.mass, 1 / Math.max(im, invMeff)));
       const C = 2 * 0.9 * Math.sqrt(K * meff), h = DT * (K * DT + C);
       for (let i = 0; i < 9; i++) A[i] = h * ((i % 4 === 0 ? im : 0) - Q[i]);
       A[0] += 1; A[4] += 1; A[8] += 1;
@@ -1318,7 +1662,13 @@ export class Sim {
     const cd = ball ? R.ColliderDesc.ball(size.r) : R.ColliderDesc.cylinder(size.h / 2, size.r);
     cd.setMass(mass);
     const list = [];
-    this.addCollider(cd, rec, null, [0, 0, 0], null, list, ball ? 0.35 : 0.6);
+    this.addCollider(
+      cd, rec, null, [0, 0, 0], null, list,
+      ball ? 0.28 : 0.38,
+      ball ? 0.32 : 0.14,
+      ball ? 'iron' : 'brass',
+      ball ? null : (R.CoefficientCombineRule ? R.CoefficientCombineRule.Min : null)
+    );
     rec.cols = list;
     const I = ball ? [0.4, 0.4, 0.4].map(k => k * mass * size.r ** 2)
       : [mass * (3 * size.r ** 2 + size.h ** 2) / 12, mass * size.r ** 2 / 2, mass * (3 * size.r ** 2 + size.h ** 2) / 12];
@@ -1336,6 +1686,13 @@ export class Sim {
     if (this.grab?.rec === rec) this.grab = null;
     this.recs = this.recs.filter(r => r.alive);
   }
+  clearProps() {
+    if (!this.props.length) return 0;
+    const n = this.props.length;
+    for (const rec of [...this.props]) this.removeProp(rec);
+    for (const r of this.recs) if (!r.ground && !r.gone) wake(r.rb);
+    return n;
+  }
 
   // strength 0..1; runs for `seconds`, easing in and out. Asked again while it
   // runs, it just goes on longer, at the new strength.
@@ -1350,14 +1707,19 @@ export class Sim {
     this.quakeRate += DT * (81 * (goal - this.quakeAmp) - 18 * this.quakeRate);
     this.quakeAmp = Math.max(1e-6, this.quakeAmp + DT * this.quakeRate);
     const t = this.time - this.quakeStart, peak = this.quakeAmp * 1.3 * GRAVITY;
-    const wave = list => { let x = 0; for (const [a, f, ph] of list) { const w = 2 * Math.PI * f; x += a * peak / (w * w) * Math.sin(w * t + ph); } return x; };
-    const next = [wave([[0.55, 3.1, 0], [0.45, 5.3, 1], [0.3, 8.9, 2]]), 0, wave([[0.45, 3.7, 0.5], [0.4, 6.1, 2], [0.3, 9.7, 4]])];
+    // Subtract initial phase offset so the table starts smoothly at (0, 0, 0)
+    const wave = list => { let x = 0; for (const [a, f, ph] of list) { const w = 2 * Math.PI * f; x += a * peak / (w * w) * (Math.sin(w * t + ph) - Math.sin(ph)); } return x; };
+    const next = [
+      wave([[0.55, 3.1, 0], [0.45, 5.3, 1], [0.3, 8.9, 2]]),
+      wave([[0.18, 6.7, 0.3], [0.14, 11.3, 1.9]]),
+      wave([[0.45, 3.7, 0.5], [0.4, 6.1, 2], [0.3, 9.7, 4]]),
+    ];
     // where the table is, was and will be, one step apart
     const [was, is] = this.shift || [[0, 0, 0], [0, 0, 0]];
     this.shift = [is, next];
     this.quakeVel = is.map((v, i) => (v - was[i]) / DT);
     this.quakeAcc = is.map((v, i) => (next[i] - 2 * v + was[i]) / (DT * DT));
-    this.ground.rb.setNextKinematicTranslation({ x: is[0], y: 0, z: is[2] });
+    this.ground.rb.setNextKinematicTranslation({ x: is[0], y: is[1], z: is[2] });
     if (t < 2 * DT || this.steps % 30 === 0) for (const r of this.recs) if (!r.ground && !r.gone) r.rb.wakeUp();
   }
 

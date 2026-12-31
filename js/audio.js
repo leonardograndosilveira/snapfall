@@ -56,14 +56,35 @@ export function crack(n) {
     hiss(s, 2700 * v, 1.8, 0.5 / Math.sqrt(k) + 0.1, 0.03); ping(s, 1000 * v, 520 * v, 0.2 / Math.sqrt(k) + 0.03, 0.05);
   }
 }
-// Something hits something, force in newtons.
-export function knock(force, hard = false) {
+// Something hits something: force in newtons, surface material, and body mass (g).
+export function knock(force, material = 'plastic', mass = 6) {
   if (!ready()) return;
   const t = ctx.currentTime;
   if (t - last < 0.018) return;
   last = t;
-  const g = Math.min(0.55, 0.05 * Math.pow(force, 0.6)), v = 0.8 + Math.random() * 0.45;
-  hiss(t, (hard ? 3800 : 1900) * v, 1.3, g, 0.03); ping(t, (hard ? 760 : 330) * v, (hard ? 620 : 170) * v, g * 0.9, hard ? 0.14 : 0.07);
+  const g = Math.min(0.58, 0.055 * Math.pow(force, 0.58)), v = 0.86 + Math.random() * 0.28;
+  if (material === 'brass') {
+    hiss(t, 4400 * v, 1.8, g * 0.65, 0.025);
+    ping(t, 920 * v, 890 * v, g * 0.72, 0.19);
+    ping(t, 1820 * v, 1780 * v, g * 0.34, 0.13);
+  } else if (material === 'iron') {
+    hiss(t, 2800 * v, 1.3, g * 0.8, 0.03);
+    ping(t, 360 * v, 210 * v, g * 0.9, 0.12);
+    ping(t, 1140 * v, 1080 * v, g * 0.28, 0.09);
+  } else if (material === 'rubber') {
+    hiss(t, 900 * v, 0.9, g * 0.45, 0.032);
+    ping(t, 195 * v, 95 * v, g * 0.95, 0.085);
+  } else {
+    const pitch = Math.pow(Math.max(0.4, mass) / 6, -0.18);
+    hiss(t, Math.min(6000, 2200 * pitch * v), 1.5, g * 0.95, 0.024);
+    ping(t, Math.min(2400, 460 * pitch * v), Math.max(120, 210 * pitch * v), g * 0.8, 0.06);
+  }
+}
+export function gearSkip() {
+  if (!ready()) return;
+  const t = ctx.currentTime, v = 0.9 + Math.random() * 0.2;
+  hiss(t, 3600 * v, 2.8, 0.38, 0.014);
+  ping(t, 1320 * v, 680 * v, 0.22, 0.022, 'triangle');
 }
 export function cannon() {
   if (!ready()) return;

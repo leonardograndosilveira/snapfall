@@ -15,13 +15,15 @@ export class Editor {
     this.picked = new Set();                               // ids of the selected parts; every step in the history keeps its own
   }
   load({ parts, base }, keepHistory = false, name = '', id = null) {
-    if (keepHistory) this.remember(); else { this.past = []; this.future = []; }
+    if (keepHistory) this.remember(`Open ${name || 'build'}`); else { this.past = []; this.future = []; }
     this.parts = parts.map(p => Object.freeze({ ...p, id: this.nextId++ })); this.base = !!base; this.title = { name, id }; this.picked = new Set();
     this.changed('load');
   }
   // Parts are never edited in place, so a snapshot is just the list.
-  state() { return { parts: this.parts, base: this.base, title: this.title, picked: this.picked }; }
-  remember() { this.past.push(this.state()); if (this.past.length > HISTORY) this.past.shift(); this.future = []; }
+  state(label = '') { return { parts: this.parts, base: this.base, title: this.title, picked: this.picked, label }; }
+  remember(label = '') { this.past.push(this.state(label)); if (this.past.length > HISTORY) this.past.shift(); this.future = []; }
+  get undoLabel() { return this.past.at(-1)?.label || ''; }
+  get redoLabel() { return this.future.at(-1)?.label || ''; }
   changed(why) {
     this.maps = null;
     if (this.picked.size) { const here = new Set(this.parts.map(p => p.id)); if ([...this.picked].some(id => !here.has(id))) this.picked = new Set([...this.picked].filter(id => here.has(id))); }
@@ -31,40 +33,42 @@ export class Editor {
   redo() { return this.travel(this.future, this.past, 'redo'); }
   travel(from, to, why) {
     const s = from.pop(); if (!s) return false;
-    to.push(this.state()); this.parts = s.parts; this.base = s.base; this.title = s.title; this.picked = s.picked;
+    to.push(this.state(s.label)); this.parts = s.parts; this.base = s.base; this.title = s.title; this.picked = s.picked;
     this.changed(why); return true;
   }
   get(id) { return this.parts.find(p => p.id === id); }
   // join: one more of the same run, undone together with the ones before it.
   add(list, join = false) {
-    if (join) this.future = []; else this.remember();
+    if (join) this.future = [];
+    else this.remember(list.length === 1 ? `Place ${PARTS[list[0].t].name}` : `Place ${list.length} parts`);
     const made = list.map(p => Object.freeze({ ...p, id: this.nextId++ }));
     this.parts = [...this.parts, ...made]; this.changed('add'); return made;
   }
   remove(ids) {
-    const s = new Set(ids); if (!this.parts.some(p => s.has(p.id))) return false;
-    this.remember(); this.parts = this.parts.filter(p => !s.has(p.id)); this.changed('remove'); return true;
+    const s = new Set(ids); const n = this.parts.filter(p => s.has(p.id)).length; if (!n) return false;
+    this.remember(n === 1 ? 'Delete part' : `Delete ${n} parts`); this.parts = this.parts.filter(p => !s.has(p.id)); this.changed('remove'); return true;
   }
   // Move: the lifted pieces keep their identity; one undo step for the whole trip.
   replace(ids, list) {
-    this.remember(); const s = new Set(ids);
+    const s = new Set(ids);
+    this.remember(s.size === 1 ? 'Move part' : `Move ${s.size} parts`);
     this.parts = [...this.parts.filter(p => !s.has(p.id)), ...list.map(p => Object.freeze({ ...p }))]; this.changed('move');
   }
   // Put a group where other parts are: those make way. ids = the group's own
   // parts when it is moved, null when it is a copy. One undo step.
   swap(away, list, ids = null) {
-    this.remember(); const out = new Set([...away, ...(ids || [])]), made = list.map(p => Object.freeze({ ...p, id: ids ? p.id : this.nextId++ }));
+    this.remember('Swap parts'); const out = new Set([...away, ...(ids || [])]), made = list.map(p => Object.freeze({ ...p, id: ids ? p.id : this.nextId++ }));
     this.parts = [...this.parts.filter(p => !out.has(p.id)), ...made]; this.changed('move'); return made;
   }
   paint(ids, c) {
-    const s = new Set(ids); if (!this.parts.some(p => s.has(p.id) && p.c !== c)) return false;
-    this.remember(); this.parts = this.parts.map(p => (s.has(p.id) ? Object.freeze({ ...p, c }) : p)); this.changed('paint'); return true;
+    const s = new Set(ids); const n = this.parts.filter(p => s.has(p.id) && p.c !== c).length; if (!n) return false;
+    this.remember(n === 1 ? 'Paint part' : `Paint ${n} parts`); this.parts = this.parts.map(p => (s.has(p.id) ? Object.freeze({ ...p, c }) : p)); this.changed('paint'); return true;
   }
   tune(id, settings) {
-    this.remember(); this.parts = this.parts.map(p => (p.id === id ? Object.freeze({ ...p, p: { ...settings } }) : p)); this.changed('tune');
+    this.remember('Tune motor'); this.parts = this.parts.map(p => (p.id === id ? Object.freeze({ ...p, p: { ...settings } }) : p)); this.changed('tune');
   }
-  setBase(on) { if (on === this.base) return; this.remember(); this.base = on; this.changed('base'); }
-  clear() { if (this.parts.length) this.remember(); this.parts = []; this.title = { name: '', id: null }; this.picked = new Set(); this.changed('clear'); }
+  setBase(on) { if (on === this.base) return; this.remember(on ? 'Baseplate on' : 'Baseplate off'); this.base = on; this.changed('base'); }
+  clear() { if (this.parts.length) this.remember('Clear table'); this.parts = []; this.title = { name: '', id: null }; this.picked = new Set(); this.changed('clear'); }
   connected(id) { return [...connectedTo(this.parts, id)]; }
 
   bounds(parts = this.parts) {
